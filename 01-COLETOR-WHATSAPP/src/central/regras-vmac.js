@@ -285,6 +285,13 @@ function decidirTipo({ ocr, legenda, lote }) {
     const tiposLegenda = legenda?.tipos || [];
     const daLegenda = tiposLegenda.length === 1 ? tiposLegenda[0] : null;
 
+    // Nota de self-service e almoco, qualquer que seja o horario (pedido do Yan,
+    // 07/12/2026). Nao vale para posto, hotel etc. que citem "self service".
+    const textoSelfService = [ocr?.texto_bruto, textoDoEstabelecimento(ocr), ...(ocr?.itens || []).map((item) => item.descricao)].join(" ");
+    if (/self[\s-]*serv/i.test(textoSelfService) && (!daNota || ehRefeicao(daNota.tipo) || daNota.tipo === "MERCADO")) {
+        return { tipo: "ALMOCO", origem: "self_service" };
+    }
+
     if (daLegenda) {
         // Legenda e nota discordando de "grupo" (refeicao x posto, por ex.): vale a nota, com revisao.
         const conflito = daNota && !["sugestao_azure", "nome_do_estabelecimento"].includes(daNota.origem) && daNota.tipo !== daLegenda && !(ehRefeicao(daNota.tipo) && ehRefeicao(daLegenda));
@@ -357,13 +364,15 @@ function pessoasPelaNota(ocr, tipo) {
 function decidirPessoas({ tipo, legenda, lote, ocr = null, habitos = null, recentes = null }) {
     if (legenda?.pessoas?.quantidade) return { valor: legenda.pessoas.quantidade, origem: "mensagem_da_foto", confirmado: true };
     const declarado = lote?.quantidades?.pessoas;
-    if (declarado?.quantidade && (!declarado.tipo || declarado.tipo === tipo)) {
-        return { valor: declarado.quantidade, origem: "cabecalho_do_lote", confirmado: true };
-    }
     const qtdLote = (lote?.quantidades?.refeicoes_e_tipos || []).find((item) => item.tipo === tipo);
+    // A quantidade DO TIPO vence a contagem geral: "Qtd 3+3 hospedagem" = 6 na
+    // hospedagem, mesmo com "3 colaboradores" em outra linha do cabecalho.
     if (qtdLote?.semantica === "PESSOAS") {
         // "Qtd 3 almoço" = 3 pessoas (padrao combinado com os operadores).
         return { valor: qtdLote.quantidade, origem: "cabecalho_do_lote", confirmado: true };
+    }
+    if (declarado?.quantidade && (!declarado.tipo || declarado.tipo === tipo)) {
+        return { valor: declarado.quantidade, origem: "cabecalho_do_lote", confirmado: true };
     }
     if (qtdLote) {
         // Mensagens antigas (antes do padrao): pode ser pessoas ou notas, a confirmar.
@@ -1068,6 +1077,21 @@ function montarPrevia({ ocr = null, legenda = {}, contexto = {}, politica = null
             pagamento.cartao = "C6_LP";
             avisos.push("Banco C6 informado sem a conta: definida como C6 - LP (regra da Vanessa para Everson/Almir, 06/11/2026).");
         }
+    }
+    // Cartao final 3354 e o Inter; compra no Mercado Livre sai no credito Inter,
+    // MENOS quando o comprovante mostra outro final (pedidos do Yan, 07/12/2026).
+    const textoBruto = [legenda?.texto, campos.fornecedor?.valor, campos.fornecedor?.nome_lido, ocr ? JSON.stringify(ocr) : ""].filter(Boolean).join(" ");
+    const finaisDoCartao = [...textoBruto.matchAll(/(?:\*{4,}|x{4,}|•{4,}|\bfinal\b)(?:\\n|[\s*:.-])*(\d{4})(?!\d)/gi)].map((m) => m[1]);
+    const ehMercadoLivre = /mercado ?livre|ebazar/.test(normalizar(textoBruto));
+    if (finaisDoCartao.includes("3354")) {
+        if (pagamento?.cartao !== "INTER") pagamento = { forma: "CARTAO_CREDITO", cartao: "INTER", origem: "cartao_final_3354" };
+        avisos.push("Cartão final 3354 no comprovante: pagamento no Inter.");
+    } else if (ehMercadoLivre && finaisDoCartao.length) {
+        if (pagamento?.cartao === "INTER") pagamento = null;
+        avisos.push(`Mercado Livre com cartão final ${finaisDoCartao[0]} (não é o 3354): não marcado como Inter.`);
+    } else if (ehMercadoLivre) {
+        pagamento = { forma: "CARTAO_CREDITO", cartao: "INTER", origem: "regra_mercado_livre" };
+        avisos.push("Compra no Mercado Livre sem o final do cartão: definido crédito Inter; confira se é o 3354.");
     }
     if (pagamento?.cartao) {
         const cartao = cad.cartoes.find((item) => item.codigo === pagamento.cartao);

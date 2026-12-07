@@ -46,8 +46,9 @@ const INTENCOES = Object.freeze({
 // Ex.: "Notas a seguir lançar na conta do Everson", "notas referentes ao Everson",
 // "as próximas são do Almir". Encerrar: "fim", "acabou", "pronto, terminei",
 // "notas a seguir são minhas".
-const RE_ATRIB_ASSUNTO = /\b(notas?|notinhas?|comprovantes?|cupons?|recibos?|despesas?|fotos?|lancamentos?|proximas?|seguintes?|a seguir|abaixo)\b/;
-const RE_ATRIB_LIGACAO = /\b(seguem? (as |os )?(notas?|comprovantes?|recibos?|cupons?|despesas?) d[oa]s?|a seguir|seguintes?|proximas?|abaixo|referentes?|referencia|sao d[oa]s?|e d[oa]|conta d[oa]|nome d[oa]|lancar (n|em nome d)[oa]|lanca (n|em nome d)[oa]|lance (n|em nome d)[oa]|pertencem|vao (pr[oa]|para [oa]|n[oa])|cair (n|na aba d)[oa]|aba d[oa]|atribuir (a|ao|para)|ir(em)? (para|pr[oa]|pra)( [oa])?|vai (para|pr[oa]|pra)( [oa])?|lancad[oa]s? (n|em nome d|na conta d|na aba d)[oa]|devem ser d[oa])\b/;
+const RE_ATRIB_ASSUNTO = /\b(notas?|notinhas?|comprovantes?|cupons?|recibos?|despesas?|fotos?|lancamentos?|proximas?|seguintes?|a seguir|abaixo|a baixo|embaixo|em baixo)\b/;
+// "a baixo", "sao de Fulano", "e para o Fulano", "agora e do Fulano" (pedido do Yan, 07/12/2026).
+const RE_ATRIB_LIGACAO = /\b(a baixo|embaixo|em baixo|sao de|e de|agora (sao|e) d[eoa]|(sao|e) (para|pra|pro)( [oa])?|(notas?|fotos?|comprovantes?|despesas?) (para|pra|pro)( [oa])?|seguem?(as |os )?(notas?|comprovantes?|recibos?|cupons?|despesas?) d[oa]s?|a seguir|seguintes?|proximas?|abaixo|referentes?|referencia|sao d[oa]s?|e d[oa]|conta d[oa]|nome d[oa]|lancar (n|em nome d)[oa]|lanca (n|em nome d)[oa]|lance (n|em nome d)[oa]|pertencem|vao (pr[oa]|para [oa]|n[oa])|cair (n|na aba d)[oa]|aba d[oa]|atribuir (a|ao|para)|ir(em)? (para|pr[oa]|pra)( [oa])?|vai (para|pr[oa]|pra)( [oa])?|lancad[oa]s? (n|em nome d|na conta d|na aba d)[oa]|devem ser d[oa])\b/;
 const RE_ATRIB_FIM = /^(fim|acabou|acabaram|terminou|terminei|encerra|encerrar|encerrado|encerrada|pronto)( (das|dos|de|do|da) .*| terminei| acabou| e isso)?$/;
 const MESES = { janeiro: 1, fevereiro: 2, marco: 3, abril: 4, maio: 5, junho: 6, julho: 7, agosto: 8, setembro: 9, outubro: 10, novembro: 11, dezembro: 12 };
 
@@ -95,7 +96,7 @@ function textoDosDias(periodo) {
     return periodo.de ? `a partir de ${br(periodo.de)}` : "";
 }
 
-const RE_ATRIB_MINHAS = /\b(a seguir|seguintes|proximas|abaixo)\b.*\b(sao minhas|minhas|meu nome|minha conta)\b/;
+const RE_ATRIB_MINHAS = /\b(a seguir|seguintes|proximas|abaixo|a baixo|embaixo|em baixo)\b.*\b(sao minhas|minhas|meu nome|minha conta)\b/;
 
 /**
  * Pessoa a quem as proximas notas devem ir. { pessoa_id } | { encerrar: true } | null.
@@ -150,7 +151,10 @@ function tipoDoTexto(texto) {
 
 const RE_DATA = /\b(\d{1,2}[/.-]\d{1,2}[/.-](?:\d{4}|\d{2}))\b/;
 const RE_ROTULO_CENTRO = /^\s*(?:centro\s*(?:de\s*)?custos?|projeto|obra|cc)\b\s*[:\-,.]?\s*(.*)$/i;
-const RE_QUANTIDADE = /^\s*(?:qtd\.?|qtde\.?|quantidade)?\s*[:\-]?\s*(\d{1,3})\s*[x-]?\s+(.+)$/i;
+// "Qtd 3 almoço" e tambem "Qtd 3+3 hospedagem" (soma: 2 quartos de 3 = 6 pessoas).
+const RE_QUANTIDADE = /^\s*(?:qtd\.?|qtde\.?|quantidade)?\s*[:\-]?\s*(\d{1,3}(?:\s*\+\s*\d{1,3})*)\s*[x-]?\s+(.+)$/i;
+/** "3" -> 3; "3+3" -> 6. */
+const somaDaQuantidade = (texto) => String(texto).split("+").reduce((total, parte) => total + Number(parte.trim() || 0), 0);
 const RE_QTD_SEM_NUMERO = /^\s*(?:qtd\.?|qtde\.?|quantidade)\s*[:\-]?\s*(\D.*)$/i;
 const RE_PESSOAS = /(\d{1,3})\s*(?:pessoas?|pessoa|pax|funcionarios?|colaboradores?)\b/i;
 // Formato com rotulo, como no padrao pedido aos operadores: "Pessoas: 4", "Qtd de pessoas: 4".
@@ -392,9 +396,9 @@ function extrair(cad, texto, { nomeRemetente = "", pessoa = null, referencia = n
             if (tipo) {
                 // "Qtd 3 almoço" = 3 PESSOAS (definido pela VMac em 14/10/2026).
                 // Em abastecimento/pedagio o numero nao diz pessoas.
-                dados.quantidades.push({ tipo, quantidade: Number(quantidade[1]), semantica: TIPOS_COM_PESSOAS.has(tipo) ? "PESSOAS" : "QUANTIDADE", texto: linha });
+                dados.quantidades.push({ tipo, quantidade: somaDaQuantidade(quantidade[1]), semantica: TIPOS_COM_PESSOAS.has(tipo) ? "PESSOAS" : "QUANTIDADE", texto: linha });
             } else {
-                dados.itens_citados.push({ descricao: quantidade[2].trim(), quantidade: Number(quantidade[1]), texto: linha });
+                dados.itens_citados.push({ descricao: quantidade[2].trim(), quantidade: somaDaQuantidade(quantidade[1]), texto: linha });
             }
             continue;
         }

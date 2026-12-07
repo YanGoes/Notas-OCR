@@ -51,26 +51,30 @@ function registrarLog(texto) {
  */
 function compararCentros(locais, remotos, { hoje = hojeLocal() } = {}) {
     const ids = new Set(locais.map((c) => String(c.id || "")).filter(Boolean));
-    const nomes = new Set(locais.map((c) => normalizar(c.nome)));
     const novos = [];
     const renomeados = [];
+    const codigos = []; // codigo ("CTVM - LP") que faltava num centro ja conhecido
+    locais = locais.map((c) => ({ ...c }));
     for (const remoto of remotos || []) {
         const id = String(remoto?.id || "").trim();
         const nome = String(remoto?.nome || "").trim();
+        const codigo = String(remoto?.codigo || "").trim() || null;
         if (!id || !nome) continue;
         if (ids.has(id)) {
             const local = locais.find((c) => String(c.id) === id);
             if (normalizar(local.nome) !== normalizar(nome)) renomeados.push({ id, antes: local.nome, agora: nome });
+            if (codigo && local.codigo !== codigo) { local.codigo = codigo; codigos.push(local.nome); }
             continue;
         }
-        if (nomes.has(normalizar(nome))) continue; // mesmo nome com outro id: nao duplica
-        novos.push({ nome, id, apelidos: [], origem: "sincronizado_conta_azul", incluido_em: hoje });
+        // Mesmo nome com outro id so e duplicata se o codigo tambem for igual:
+        // "DESPESAS ADMINISTRATIVAS" existe em VMAC - LP e em VMAC SN.
+        if (locais.some((c) => normalizar(c.nome) === normalizar(nome) && (c.codigo || null) === codigo)) continue;
+        novos.push({ nome, ...(codigo ? { codigo } : {}), id, apelidos: [], origem: "sincronizado_conta_azul", incluido_em: hoje });
         ids.add(id);
-        nomes.add(normalizar(nome));
     }
     const idsRemotos = new Set((remotos || []).map((r) => String(r?.id || "")));
     const sumidos = locais.filter((c) => c.id && !idsRemotos.has(String(c.id))).map((c) => c.nome);
-    return { lista: [...locais, ...novos], novos, renomeados, sumidos };
+    return { lista: [...locais, ...novos], novos, renomeados, sumidos, codigos };
 }
 
 /** Busca no Conta Azul (conta oficial) e acrescenta os centros novos. */
@@ -83,7 +87,7 @@ async function sincronizar({ listar = null, arquivo = ARQUIVO_CENTROS, avisar = 
     if (!Array.isArray(remotos) || !remotos.length) throw new Error("O Conta Azul devolveu a lista de centros vazia; nada foi alterado.");
     const locais = lerJson(arquivo, []);
     const r = compararCentros(locais, remotos);
-    if (r.novos.length) {
+    if (r.novos.length || r.codigos.length) {
         if (fs.existsSync(arquivo)) fs.copyFileSync(arquivo, `${arquivo}.bak`);
         gravarJson(arquivo, r.lista);
     }

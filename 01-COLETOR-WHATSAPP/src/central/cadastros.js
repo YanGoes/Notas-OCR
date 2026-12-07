@@ -133,14 +133,30 @@ function nomeCentro(projeto) {
  * esta em projetos.json tambem entra, com `ativo: null` (precisa ser confirmado).
  */
 function projetosComId(cad) {
-    const porNome = new Map(cad.centros.map((centro) => [normalizar(centro.nome), centro]));
+    // No Conta Azul o prefixo ("CTVM - LP") fica no campo codigo e a tela mostra
+    // "codigo - nome". Vale o nome exato ou o "codigo - nome" exato, so quando
+    // UNICO: dois centros "DESPESAS ADMINISTRATIVAS" (VMAC - LP e VMAC SN) nao
+    // podem cair no mesmo projeto por acaso.
+    const indice = (chave) => {
+        const mapa = new Map();
+        for (const centro of cad.centros) {
+            const k = chave(centro);
+            if (k) mapa.set(k, mapa.has(k) ? null : centro);
+        }
+        return mapa;
+    };
+    const porNome = indice((centro) => normalizar(centro?.nome));
+    const porCodigo = indice((centro) => (centro?.codigo ? normalizar(`${centro.codigo} - ${centro.nome}`) : ""));
+    const acharCentro = (nome) => (nome ? porNome.get(normalizar(nome)) || porCodigo.get(normalizar(nome)) || null : null);
+    const usados = new Set();
     const projetos = cad.projetos.map((projeto) => {
-        let centro = porNome.get(normalizar(nomeCentro(projeto)));
+        let centro = acharCentro(nomeCentro(projeto)) || (projeto.centro_conta_azul ? acharCentro(projeto.nome_oficial) : null);
         // Nome exato ainda desconhecido: aceita o UNICO centro sincronizado que contenha o trecho.
         if (!centro && !projeto.centro_conta_azul && projeto.busca_centro_conta_azul) {
             const achados = cad.centros.filter((item) => item?.nome && contemTermo(item.nome, projeto.busca_centro_conta_azul));
             if (achados.length === 1) centro = achados[0];
         }
+        if (centro?.id) usados.add(String(centro.id));
         return {
             ...projeto,
             centro_conta_azul: projeto.centro_conta_azul || (centro && centro.nome !== projeto.nome_oficial ? centro.nome : null),
@@ -151,7 +167,7 @@ function projetosComId(cad) {
     const conhecidos = new Set(projetos.flatMap((projeto) => [projeto.nome_oficial, projeto.centro_conta_azul])
         .filter(Boolean).map(normalizar));
     for (const centro of cad.centros) {
-        if (!centro?.nome || conhecidos.has(normalizar(centro.nome))) continue;
+        if (!centro?.nome || conhecidos.has(normalizar(centro.nome)) || (centro.id && usados.has(String(centro.id)))) continue;
         projetos.push({ nome_oficial: centro.nome, id_conta_azul: centro.id || null, ativo: null, servico: null, apelidos: centro.apelidos || [],
             origem: centro.origem === "planilha_conta_azul" ? "planilha_conta_azul" : "centros_custo_sincronizados", ultimo_uso: centro.ultimo_uso || null, usos: centro.usos || null });
     }

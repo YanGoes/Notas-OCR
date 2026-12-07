@@ -972,17 +972,32 @@ function preencherPeloTipo(campos, detalhe) {
     const descricaoCarregada = String(descricao?.value || "").trim();
     const descricaoAutomatica = /^(itens_da_nota|template_)/.test(String(detalhe.campos?.descricao?.origem || ""));
     let tipoTrocado = false;
-    const atualizarDescricao = () => {
+    // Ultima descricao que o PROGRAMA escreveu (carregada de modelo ou trocada aqui).
+    // Enquanto ninguem digitar por cima, a troca de Tipo (a mao ou pelo fornecedor)
+    // leva a descricao junto: "ÁGUA - 5 UNIDADES", "TÁXI", "COCA COLA - 5"... nao
+    // podem ficar com o tipo antigo (pedido do Yan, 07/12/2026).
+    let automatica = descricaoAutomatica ? descricaoCarregada : null;
+    let tipoAnterior = valorDoControle(tipo);
+    const comecaComRotulo = (texto, codigo) => {
+        const rotulo = semAcento(infoTipo(codigo)?.rotulo || "").trim();
+        return Boolean(rotulo) && semAcento(texto).trim().startsWith(rotulo);
+    };
+    const atualizarDescricao = ({ porTipo = false } = {}) => {
         if (!descricao) return;
         const atual = String(descricao.value || "");
         let partes = separarModelo(atual);
+        if (!partes && porTipo && ((automatica !== null && atual.trim() === automatica.trim()) || comecaComRotulo(atual, tipoAnterior))) partes = ["", ""];
         if (!partes && tipoTrocado && descricaoAutomatica && atual.trim() === descricaoCarregada) partes = ["", ""];
         if (!partes) return; // texto livre (nao e de modelo): fica como esta
-        const modelo = modeloDoTipo(infoTipo(valorDoControle(tipo)), atual);
+        const info = infoTipo(valorDoControle(tipo));
+        // Tipo novo sem dados para o modelo completo (ex.: abastecimento sem litros): fica o
+        // nome do tipo; o modelo completo entra quando os litros/placa forem preenchidos.
+        const modelo = modeloDoTipo(info, atual) ?? (porTipo && info ? info.rotulo : null);
         if (modelo === null) return;
         const resto = partes[1].trim();
         const novo = resto ? `${modelo.trimEnd()} ${resto}` : modelo;
         if (novo === atual) return;
+        automatica = novo;
         descricao.value = novo;
         descricao.dispatchEvent(new Event("input"));
         descricao.dispatchEvent(new Event("change"));
@@ -992,11 +1007,25 @@ function preencherPeloTipo(campos, detalhe) {
         if (!info) return;
         tipoTrocado = true;
         if (categoria && info.categoria && valorDoControle(categoria) !== info.categoria && typeof categoria.definir === "function") categoria.definir(info.categoria);
-        atualizarDescricao();
+        // Quantidade de pessoas do NOVO tipo, pelo cabecalho do dia ("Qtd 3+3 hospedagem",
+        // "Qtd 3 janta"), igual a IA faz ao ler: escolher Hoteis ja traz as pessoas da hospedagem.
+        const qtdDoTipo = comModeloDePessoas(info)
+            ? (detalhe.lote?.quantidades?.refeicoes_e_tipos || []).find((item) => item.tipo === info.codigo && item.semantica === "PESSOAS")?.quantidade
+            : null;
+        if (pessoas && qtdDoTipo > 0 && numero(pessoas) !== qtdDoTipo) {
+            if (typeof pessoas.definir === "function") pessoas.definir(qtdDoTipo);
+            else {
+                pessoas.value = String(qtdDoTipo);
+                pessoas.dispatchEvent(new Event("input"));
+                pessoas.dispatchEvent(new Event("change"));
+            }
+        }
+        atualizarDescricao({ porTipo: true });
+        tipoAnterior = valorDoControle(tipo);
     });
     for (const campo of [pessoas, litros, odometro, placa]) {
-        campo?.addEventListener("input", atualizarDescricao);
-        campo?.addEventListener("change", atualizarDescricao);
+        campo?.addEventListener("input", () => atualizarDescricao());
+        campo?.addEventListener("change", () => atualizarDescricao());
     }
 }
 

@@ -425,3 +425,17 @@ test("hospedagem sem pessoas informadas: diaria de ate R$ 350 estima 1 pessoa (a
     const cara = previa({ fornecedor: "HOTEL BOA NOITE", valor: 900, texto_bruto: "HOTEL BOA NOITE\nDIARIAS 900,00" }, { tipos: ["HOSPEDAGEM"] });
     assert.equal(cara.campos.pessoas.valor, null, "diaria alta nao vira 1 pessoa");
 });
+
+// "Qtd 3+3 hospedagem" (2 quartos de 3): soma 6 e vence o "3 colaboradores" geral.
+test("cabecalho com 'Qtd 3+3 hospedagem' da 6 pessoas na hospedagem", () => {
+    const { interpretar: interp } = require("../src/central/interpretador");
+    const { decidirPessoas } = require("../src/central/regras-vmac");
+    const cadMin = { pessoas: [], projetos: [], centros: [], veiculos: [], cartoes: [], categorias: [], fornecedores: { recorrentes: [] } };
+    const texto = "Despesas 02/12/2026\nQtd 3 café\nAté 5 janta 3 colaboradores\nQtd 3+3 hospedagem\nQtd 3 almoço";
+    const dados = interp(cadMin, { texto, temMidia: false }).dados;
+    const hosp = dados.quantidades.find((q) => q.tipo === "HOSPEDAGEM");
+    assert.equal(hosp.quantidade, 6);
+    const lote = { quantidades: { refeicoes_e_tipos: dados.quantidades, pessoas: { quantidade: 3, tipo: null } } };
+    assert.equal(decidirPessoas({ tipo: "HOSPEDAGEM", legenda: {}, lote }).valor, 6);
+    assert.equal(decidirPessoas({ tipo: "ALMOCO", legenda: {}, lote }).valor, 3);
+});

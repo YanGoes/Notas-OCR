@@ -530,6 +530,8 @@ const servidor = app.listen(porta, "127.0.0.1", () => {
     // Centros de custo novos criados no Conta Azul (conta oficial): uma vez por dia
     // entram sozinhos em configuracao/centros_custo.json (nunca apaga nem renomeia).
     require("./central/sincronizar-centros").agendar({ avisar: require("./notificacoes").registrar });
+    // Acesso da conta oficial do Conta Azul renovado a cada 6h (nao vence parado).
+    require("./central/manter-conta-azul").agendar({ avisar: require("./notificacoes").registrar });
     // Robo do Conta Azul: janela oficial sempre aberta, escondida e com o login
     // renovado a cada 10 min (nao pula mais na tela pedindo login no envio).
     {

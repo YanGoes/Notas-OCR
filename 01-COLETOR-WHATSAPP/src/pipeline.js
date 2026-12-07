@@ -312,11 +312,17 @@ function iniciarPipeline(pastaEntrada, opcoes, aoProcessar) {
     // a foto entra em processamento praticamente no instante em que chega.
     try {
         let agendado = null;
-        fs.watch(pastaEntrada, (_evento, arquivo) => {
+        const vigia = fs.watch(pastaEntrada, (_evento, arquivo) => {
             if (!arquivo || !extensoes.has(path.extname(arquivo).toLowerCase())) return;
             // Pequeno atraso para o coletor terminar de gravar imagem + JSON.
             clearTimeout(agendado);
             agendado = setTimeout(rodar, 800);
+        });
+        // Alguns drives nao aceitam monitorar pasta e o erro chega depois, como evento:
+        // sem este tratamento ele derrubava o programa inteiro.
+        vigia.on("error", (erro) => {
+            console.error(`Pipeline: monitoramento em tempo real desligado (${erro.message}); seguindo apenas com o ciclo periodico.`);
+            try { vigia.close(); } catch (_) { /* ja fechado */ }
         });
     } catch (erro) {
         console.error(`Pipeline: nao consegui monitorar a pasta em tempo real (${erro.message}); seguindo apenas com o ciclo periodico.`);

@@ -905,6 +905,14 @@ async function pausarParaReiniciar() {
     await new Promise((resolver) => setTimeout(resolver, 300));
 }
 
+const enviadasPeloPrograma = new Set();
+function lembrarEnviadaPeloPrograma(id) {
+    enviadasPeloPrograma.add(String(id));
+    if (enviadasPeloPrograma.size > 500) enviadasPeloPrograma.delete(enviadasPeloPrograma.values().next().value);
+}
+// Respostas automaticas do programa (mesmo se o id se perder, ex.: reinicio).
+const RE_RESPOSTA_DO_PROGRAMA = /^(✅ Entendido: as próximas notas|✅ Pronto: as próximas notas|⚠️ Só gestor ou administrativo)/;
+
 // opcoes (so na releitura de PDFs antigos): somentePdf = ignora tudo que nao e PDF;
 // pastaDestino = grava fora da entrada (dados/pdfs-historico) para conferir antes;
 // legenda = texto mandado logo antes do PDF pela mesma pessoa.
@@ -939,11 +947,13 @@ async function processar(socket, pacote, opcoes = {}) {
         // operador de campo e a nota (o remetente vem como um id opaco @lid).
         const nomeRemetente = String(pacote.pushName || "").trim();
         const idMensagem = String(pacote.key.id || Date.now());
+        if (pacote.key.fromMe && enviadasPeloPrograma.has(idMensagem)) return;
         const imagem = extrairImagem(pacote.message);
         if (opcoes.somentePdf && imagem?.mimetype !== "application/pdf") return;
         if (!imagem) {
             const texto = extrairTexto(pacote.message);
             if (!texto?.texto) return;
+            if (pacote.key.fromMe && RE_RESPOSTA_DO_PROGRAMA.test(texto.texto.trim())) return;
             const registrado = registrarTextoNaCentral({
                 grupoId: idGrupo, mensagemId: idMensagem, remetenteId: remetente, remetenteNome: nomeRemetente,
                 enviadaEm: new Date(timestampMs).toISOString(), texto: texto.texto, citadoId: texto.citadoId,
@@ -1092,6 +1102,15 @@ async function iniciar() {
         markOnlineOnConnect: false,
         syncFullHistory: false,
     });
+    // Tudo o que o PROPRIO programa manda (respostas no grupo) volta como mensagem
+    // "minha" -- e a conta do programa e a do Yan. Guarda o id para nao ler de novo
+    // a propria resposta como se fosse instrucao (ela respondia a si mesma).
+    const enviarOriginal = socket.sendMessage.bind(socket);
+    socket.sendMessage = async (...argumentos) => {
+        const enviada = await enviarOriginal(...argumentos);
+        if (enviada?.key?.id) lembrarEnviadaPeloPrograma(enviada.key.id);
+        return enviada;
+    };
     socketAtual = socket;
     socket.ev.on("creds.update", saveCreds);
     socket.ev.on("messages.upsert", async ({ messages, type }) => {

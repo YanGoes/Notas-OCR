@@ -93,12 +93,16 @@ function acharPorNome(lista, nome) {
  * Centro de custo: no Conta Azul o prefixo ("CTVM - LP") costuma ficar no
  * campo codigo e a tela mostra "codigo - nome". Vale o nome igual ou o
  * "codigo - nome" igual ao da Central (continua exato, nunca um parecido).
+ * So vale se for UNICO: ha dois "DESPESAS ADMINISTRATIVAS" (VMAC - LP e
+ * VMAC SN); nome repetido devolve null e o centro sai do cadastro do projeto.
  */
 function acharCentro(lista, nome) {
     const alvo = normalizar(nome);
     if (!alvo) return null;
-    return lista.find((item) => normalizar(item.nome) === alvo)
-        || lista.find((item) => item.codigo && normalizar(`${item.codigo} - ${item.nome}`) === alvo) || null;
+    const unico = (achados) => (achados.length === 1 ? achados[0] : null);
+    const porNome = lista.filter((item) => normalizar(item.nome) === alvo);
+    if (porNome.length > 1) return null;
+    return unico(porNome) || unico(lista.filter((item) => item.codigo && normalizar(`${item.codigo} - ${item.nome}`) === alvo));
 }
 
 /** Categoria e centro da empresa conectada com o MESMO nome da Central (nunca um parecido). */

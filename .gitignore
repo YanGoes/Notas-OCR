@@ -14,6 +14,10 @@ __pycache__/
 .env.*
 !.env.exemplo
 tokens_conta_azul.json
+# Tokens das contas do Conta Azul (oficial, teste, copias .anterior/.recusado)
+tokens_conta_azul*
+tokens*.json
+*.anterior
 
 # Saidas do coletor
 fotos_recebidas/
@@ -43,6 +47,11 @@ dados/
 
 # Backups e pacotes gerados
 /04-ARQUIVO/
+/_backup*/
+*.backup-*
+.git.quebrado*
+# Sessao/perfil do navegador do robo do Conta Azul (cookies de login)
+navegador-conta-azul*/
 *.zip
 
 # Dados financeiros e artefatos privados de treinamento
