@@ -705,6 +705,6 @@ function relatorioEmTexto(r) {
 
 module.exports = {
     dadosDaDespesa, mapear, centroPeloCadastro, fornecedorParaCriar, liberarReenvio, resolverFornecedor, exigirEmpresaDeTeste, exigirEmpresa, empresaDaConta, planejar,
-    carregarCatalogo, pendentesDeEnvio, doHistorico, observacaoFinal, modoDaFoto, contaFinanceira, anexarPendentes, enviarLote, fecharRobo,
+    carregarCatalogo, pendentesDeEnvio, doHistorico, observacaoFinal, modoDaFoto, contaFinanceira, anexarPendentes, enviarLote, fecharRobo, roboPadrao,
     corpoDoLancamento, enviar, conferir, relatorioEmTexto, localizarFoto,
 };

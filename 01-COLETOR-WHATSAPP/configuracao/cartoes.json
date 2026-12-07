@@ -101,7 +101,7 @@
     "rotulo": "PIX - Reembolso",
     "forma_pagamento": "PIX",
     "conta_conta_azul_id": null,
-    "conta_conta_azul": null,
+    "conta_conta_azul": "C6 - Conta Corrente - SN",
     "opcao_pix": true,
     "rotulo_pix": "Reembolso",
     "apelidos": [

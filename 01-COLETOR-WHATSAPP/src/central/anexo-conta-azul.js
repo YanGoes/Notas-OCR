@@ -40,6 +40,27 @@ const TAMANHO_MAXIMO = 10 * 1024 * 1024;
 const TIPOS = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".bmp": "image/bmp", ".webp": "image/webp", ".pdf": "application/pdf" };
 
 const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const RAIZ = path.resolve(__dirname, "..", "..");
+
+// -----------------------------------------------------------------------------
+// LOGIN AUTOMATICO (pedido do Yan, 27/11/2026: "nao quero ter que ficar logando")
+// O login de 24 h (x-ca-auth) o site renova sozinho, mas a sessao de fundo
+// (x-ca-session-id) tem prazo FIXO de ~84 h desde o login (medido 23-27/11/2026):
+// vence e exige e-mail e senha de novo. Com as credenciais no .env, o robo entra
+// sozinho (tela login.contaazul.com: e-mail, senha, "Entrar") e renova antes de
+// vencer. Credenciais so no .env (fora do git), nunca em log nem em mensagem.
+// Senha recusada: para de tentar (evita bloquear a conta) ate o .env mudar.
+// -----------------------------------------------------------------------------
+const LOGIN = "login.contaazul.com";
+
+function credenciaisDoRobo(conta = "teste") {
+    const { carregarEnv } = require("../env");
+    const env = carregarEnv(RAIZ);
+    const prefixo = conta === "oficial" ? "CONTA_AZUL_ROBO_OFICIAL" : "CONTA_AZUL_ROBO_TESTE";
+    const email = String(env[`${prefixo}_EMAIL`] || "").trim();
+    const senha = String(env[`${prefixo}_SENHA`] || "");
+    return email && senha ? { email, senha, assinatura: require("crypto").createHash("sha256").update(`${email}\n${senha}`).digest("hex") } : null;
+}
 
 /** Pasta do perfil do navegador de cada conta (a de teste e a pasta original). */
 function perfilDaConta(conta = "teste") {
@@ -130,10 +151,115 @@ function scriptDeAnexar(eventoId, novo, { valor = null, arquivo = null } = {}) {
  * a empresa logada (abre a janela se estiver fechada); `anexarArquivo` e
  * `anexarLink` gravam o anexo no lancamento.
  */
-function criarRobo({ conta = "teste", perfil = perfilDaConta(conta), navegadorExe = null, esconderJanela = true } = {}) {
+function criarRobo({ conta = "teste", perfil = perfilDaConta(conta), navegadorExe = null, esconderJanela = true,
+    credenciais = () => credenciaisDoRobo(conta) } = {}) {
     let sessao = null;
+    let emUso = 0;
+    let ultimoUso = 0;
+    let ultimaRecarga = Date.now();
+    let vigiaAtual = null;
+    let loginRecusado = null; // assinatura das credenciais que o site recusou
+    let ultimaTentativaLogin = 0;
+    let ultimoLoginAuto = null; // { ok, motivo, em }
 
-    async function pagina() {
+    const noPainel = (abas) => abas.find((a) => a.url.startsWith(SITE) && a.url.length > SITE.length) || null;
+
+    /**
+     * Entra sozinho com o e-mail e a senha do .env (CONTA_AZUL_ROBO_<CONTA>_EMAIL/_SENHA).
+     * Leva uma aba do Conta Azul para a tela de login se precisar, digita, clica em
+     * "Entrar" e espera o painel. Devolve { ok, motivo }. Nunca mostra a janela.
+     */
+    async function entrarSozinho(porta) {
+        const cred = credenciais();
+        const registrar = (r) => { ultimoLoginAuto = { ...r, em: new Date().toISOString() }; return r; };
+        if (!cred) return registrar({ ok: false, motivo: `login automático desligado: falta CONTA_AZUL_ROBO_${conta.toUpperCase()}_EMAIL e _SENHA no .env` });
+        if (loginRecusado === cred.assinatura) return registrar({ ok: false, motivo: "o Conta Azul recusou o e-mail ou a senha do .env; corrija o .env" });
+        if (Date.now() - ultimaTentativaLogin < 3 * 60000) return registrar({ ok: false, motivo: "login automático tentado há menos de 3 minutos" });
+        ultimaTentativaLogin = Date.now();
+        try {
+            let abas = await navegador.listarAbas(porta);
+            if (!abas.some((a) => a.url.includes(LOGIN))) {
+                const qualquer = abas.find((a) => /contaazul\.com/.test(a.url)) || abas.find((a) => a.type === "page") || abas[0];
+                if (!qualquer) return registrar({ ok: false, motivo: "janela do robô sem aba" });
+                const s = await navegador.conectar(porta, { aba: qualquer });
+                try { await s.navegar(SITE, { esperaMs: 20000 }); } finally { s.fechar(); }
+                const ate = Date.now() + 20000;
+                while (Date.now() < ate) {
+                    abas = await navegador.listarAbas(porta);
+                    if (abas.some((a) => a.url.includes(LOGIN))) break;
+                    if (noPainel(abas)) return registrar({ ok: true, motivo: "já estava logado" });
+                    await esperar(1000);
+                }
+            }
+            const aba = abas.find((a) => a.url.includes(LOGIN));
+            if (!aba) return registrar({ ok: false, motivo: "a tela de login não abriu" });
+            const s = await navegador.conectar(porta, { aba });
+            try {
+                const pronta = await s.avaliar(`(async () => { for (let i = 0; i < 80; i += 1) {
+                    if (document.querySelector('input[type=email]') && document.querySelector('input[type=password]')) return true;
+                    await new Promise((r) => setTimeout(r, 250)); } return false; })()`);
+                if (!pronta) return registrar({ ok: false, motivo: "a tela de login mudou (não achei e-mail e senha)" });
+                // Digita como teclado (Input.insertText): a senha nunca vai num script da pagina.
+                const digitar = async (seletor, texto) => {
+                    await s.avaliar(`(() => { const el = document.querySelector(${JSON.stringify(seletor)});
+                        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                        el.focus(); set.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+                    await s.enviar("Input.insertText", { text: texto });
+                    await s.avaliar(`(() => { const el = document.querySelector(${JSON.stringify(seletor)});
+                        el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); return true; })()`);
+                };
+                await digitar("input[type=email]", cred.email);
+                await digitar("input[type=password]", cred.senha);
+                const clicou = await s.avaliar(`(() => { const b = [...document.querySelectorAll('button[type=submit], button')].find((x) => /^\\s*entrar\\s*$/i.test(x.innerText || ''))
+                    || document.querySelector('button[type=submit]'); if (!b) return false; b.click(); return true; })()`);
+                if (!clicou) return registrar({ ok: false, motivo: "não achei o botão Entrar" });
+                const limite = Date.now() + 45000;
+                while (Date.now() < limite) {
+                    await esperar(1000);
+                    if (noPainel(await navegador.listarAbas(porta))) return registrar({ ok: true, motivo: "entrou sozinho" });
+                }
+                const texto = String(await s.avaliar("document.body ? document.body.innerText.slice(0, 800) : ''").catch(() => ""));
+                if (/inv[aá]lid|incorret|n[aã]o confere|errad|n[aã]o encontrad/i.test(texto)) {
+                    loginRecusado = cred.assinatura;
+                    return registrar({ ok: false, motivo: "o Conta Azul recusou o e-mail ou a senha do .env; corrija o .env" });
+                }
+                if (/c[oó]digo|verifica[cç][aã]o|autentica[cç][aã]o|duas etapas/i.test(texto)) return registrar({ ok: false, motivo: "o Conta Azul pediu um código de verificação (precisa de uma pessoa)" });
+                return registrar({ ok: false, motivo: "cliquei em Entrar mas o painel não abriu em 45 s" });
+            } finally { s.fechar(); }
+        } catch (erro) {
+            return registrar({ ok: false, motivo: `erro no login automático: ${erro.message}` });
+        }
+    }
+
+    /** Frase curta do ultimo login automatico (para as mensagens de erro). */
+    const motivoLogin = () => (ultimoLoginAuto && !ultimoLoginAuto.ok ? ` (login automático: ${ultimoLoginAuto.motivo})` : "");
+
+    /**
+     * Sessao caiu (token de 24 h venceu): antes de pedir login, leva a aba de
+     * volta ao site e espera ~30 s. Com a sessao de fundo (x-ca-session-id)
+     * ainda valida, o proprio site entra de novo sozinho. true = voltou ao site.
+     */
+    async function renovar(porta) {
+        try {
+            const abas = await navegador.listarAbas(porta);
+            const aba = abas.find((a) => /contaazul\.com/.test(a.url)) || abas.find((a) => a.type === "page") || abas[0];
+            if (!aba) return false;
+            const s = await navegador.conectar(porta, { aba });
+            try { await s.navegar(SITE, { esperaMs: 20000 }); } finally { s.fechar(); }
+            const limite = Date.now() + 30000;
+            while (Date.now() < limite) {
+                const agora = await navegador.listarAbas(porta);
+                if (agora.some((a) => a.url.startsWith(SITE) && a.url.length > SITE.length)) return true;
+                // Caiu na tela de login: a sessao de fundo venceu, nao adianta esperar.
+                if (agora.some((a) => a.url.includes(LOGIN))) break;
+                await esperar(1000);
+            }
+        } catch (_) { /* segue: precisa de login */ }
+        // Sessao de fundo vencida: entra sozinho com o e-mail e a senha do .env.
+        return (await entrarSozinho(porta)).ok;
+    }
+
+    async function pagina({ mostrar = true } = {}) {
         // Janela fechada ou aba que saiu do site (ex.: caiu no login): liga de novo.
         if (sessao && !sessao.fechada()) {
             const url = await sessao.avaliar("location.href").catch(() => "");
@@ -154,11 +280,17 @@ function criarRobo({ conta = "teste", perfil = perfilDaConta(conta), navegadorEx
             if (alvo) break;
             await esperar(500);
         }
+        // Caiu no login: tenta renovar sozinho antes de incomodar a pessoa.
+        if (!alvo && await renovar(porta)) {
+            abas = await navegador.listarAbas(porta);
+            alvo = abas.find((aba) => aba.url.startsWith(SITE) && aba.url.length > SITE.length) || null;
+        }
         if (!alvo) {
             const noLogin = abas.some((aba) => aba.url.includes("login.contaazul.com"));
-            // Precisa da pessoa (login): a janela, que fica escondida, aparece na tela.
-            if (esconderJanela) await navegador.mostrarJanela(perfil);
-            throw new Error(noLogin ? `Robô sem login no Conta Azul (conta ${conta}): a janela do robô apareceu na tela — entre com o usuário nela e envie de novo.`
+            // Precisa da pessoa (login): a janela, que fica escondida, aparece na tela
+            // (so no envio; o vigia de fundo nunca mostra — avisa pela Central).
+            if (esconderJanela && mostrar) await navegador.mostrarJanela(perfil);
+            throw new Error(noLogin ? `Robô sem login no Conta Azul (conta ${conta})${motivoLogin()}: a janela do robô apareceu na tela — entre com o usuário nela e envie de novo.`
                 : `A janela do robô (conta ${conta}) não abriu o Conta Azul. Abra-a pelo ícone verde perto do relógio (Robô do Conta Azul) e entre com o usuário.`);
         }
         sessao = await navegador.conectar(porta, { aba: alvo });
@@ -176,22 +308,42 @@ function criarRobo({ conta = "teste", perfil = perfilDaConta(conta), navegadorEx
     }
 
     /** Confere a sessao e, se informada, a empresa logada na janela. Nao grava nada. */
-    async function verificar({ empresaId = null } = {}) {
+    async function verificar({ empresaId = null, mostrar = true } = {}) {
         // Logo depois de abrir a janela, o site ainda redireciona (painel, troca de
         // empresa...) e a conferencia podia cair no meio: dava "nao conseguiu falar
         // com o Conta Azul" mesmo com tudo certo (13/11/2026). Tenta por ~15 s antes
         // de desistir. Falta de login continua saindo na hora (vem de pagina()).
         let r = { http: 0 };
         for (let tentativa = 0; tentativa < 6; tentativa += 1) {
-            const s = await pagina();
-            r = await s.avaliar(`fetch(${JSON.stringify(USUARIO)}, { credentials: 'include', headers: { Accept: 'application/json' } })
-                .then(async (resp) => ({ http: resp.status, dados: resp.ok ? await resp.json().catch(() => null) : null })).catch(() => ({ http: 0 }))`)
+            const s = await pagina({ mostrar });
+            // Sessao vencida: o servidor redireciona para login.contaazul.com, e o fetch
+            // comum falhava como se fosse falta de internet (19/11/2026). Com redirect
+            // 'manual' o redirecionamento aparece e vira "sessao expirou".
+            r = await s.avaliar(`fetch(${JSON.stringify(USUARIO)}, { credentials: 'include', redirect: 'manual', headers: { Accept: 'application/json' } })
+                .then(async (resp) => resp.type === 'opaqueredirect' ? { http: 401, login: true }
+                    : ({ http: resp.status, dados: resp.ok ? await resp.json().catch(() => null) : null })).catch(() => ({ http: 0 }))`)
                 .catch(() => ({ http: 0 })); // pagina recarregou no meio: tenta de novo
             if (r.http !== 0) break;
             await esperar(2500);
         }
         if (r.http === 0) throw new Error(`A janela do robô (conta ${conta}) não conseguiu falar com o Conta Azul (sem internet ou página fora do site).`);
-        if (r.http !== 200 || !r.dados?.idEmpresa) throw new Error(`A sessão do robô no Conta Azul expirou (conta ${conta}): entre de novo na janela do robô.`);
+        if (r.http !== 200 || !r.dados?.idEmpresa) {
+            // Token vencido: recarrega o site (ele renova com a sessao de fundo) e confere de novo.
+            const porta = await navegador.portaAberta(perfil);
+            if (porta && await renovar(porta)) {
+                if (sessao) { sessao.fechar(); sessao = null; }
+                const s = await pagina({ mostrar });
+                r = await s.avaliar(`fetch(${JSON.stringify(USUARIO)}, { credentials: 'include', redirect: 'manual', headers: { Accept: 'application/json' } })
+                    .then(async (resp) => resp.type === 'opaqueredirect' ? { http: 401 } : ({ http: resp.status, dados: resp.ok ? await resp.json().catch(() => null) : null })).catch(() => ({ http: 0 }))`)
+                    .catch(() => ({ http: 0 }));
+            }
+        }
+        if (r.http !== 200 || !r.dados?.idEmpresa) {
+            // Precisa da pessoa: leva a janela para o login e mostra na tela.
+            try { await sessao?.navegar(SITE, { esperaMs: 15000 }); } catch (_) { /* segue para mostrar */ }
+            if (esconderJanela && mostrar) await navegador.mostrarJanela(perfil);
+            throw new Error(`A sessão do robô no Conta Azul expirou (conta ${conta})${motivoLogin()}: a janela do robô apareceu na tela — entre com o usuário nela e envie de novo.`);
+        }
         const logada = String(r.dados.idEmpresa);
         if (empresaId && logada !== String(empresaId)) {
             throw new Error(`A janela do robô (conta ${conta}) está logada na empresa ${logada}, e o envio é para a empresa ${empresaId}. Entre com o usuário da empresa certa nessa janela.`);
@@ -247,7 +399,86 @@ function criarRobo({ conta = "teste", perfil = perfilDaConta(conta), navegadorEx
 
     function fechar() { if (sessao) { sessao.fechar(); sessao = null; } }
 
-    return { conta, verificar, anexarLink, anexarArquivo, criarCategoriaDespesa, criarContaFinanceira, fechar };
+    /** Validade (horas) dos cookies de login — so nome e prazo, nunca o valor. */
+    async function validade() {
+        try {
+            const { cookies } = await sessao.enviar("Network.getAllCookies");
+            const horas = (nome) => {
+                const c = cookies.find((x) => x.name === nome && /contaazul\.com$/.test(x.domain));
+                return c && c.expires > 0 ? Math.round(((c.expires * 1000 - Date.now()) / 3600000) * 10) / 10 : null;
+            };
+            return { token_h: horas("x-ca-auth"), sessao_h: horas("x-ca-session-id") };
+        } catch (_) { return {}; }
+    }
+
+    /**
+     * Vigia de fundo (vigia-robo.js): mantem a janela aberta, ESCONDIDA e logada.
+     * Recarrega o site de tempos em tempos (o site renova o login sozinho) e, se
+     * a sessao cair, tenta renovar sem mostrar nada. Nunca mostra a janela.
+     * Nao mexe enquanto um envio usa o robo.
+     */
+    /**
+     * Sai e entra de novo (apaga os cookies de login e usa e-mail/senha do .env):
+     * a sessao de fundo nao se renova sozinha, entao o robo renova antes de ela vencer.
+     */
+    async function relogar() {
+        const porta = await navegador.portaAberta(perfil);
+        if (!porta || !sessao || sessao.fechada()) return { ok: false, motivo: "janela do robô fechada" };
+        const { cookies } = await sessao.enviar("Network.getAllCookies");
+        for (const c of cookies.filter((x) => /contaazul\.com$/.test(x.domain) && ["x-ca-auth", "x-ca-session-id"].includes(x.name))) {
+            await sessao.enviar("Network.deleteCookies", { name: c.name, domain: c.domain, path: c.path });
+        }
+        sessao.fechar(); sessao = null;
+        ultimaTentativaLogin = 0; // renovacao planejada: pode tentar ja
+        return entrarSozinho(porta);
+    }
+
+    async function manterViva({ recarregarMs = 2 * 60 * 60 * 1000, renovarAntesH = 3 } = {}) {
+        if (emUso > 0 || vigiaAtual || Date.now() - ultimoUso < 60000) return { ok: true, pulou: "robô em uso" };
+        let terminar;
+        vigiaAtual = new Promise((resolve) => { terminar = resolve; });
+        try {
+            if (Date.now() - ultimaRecarga > recarregarMs && sessao && !sessao.fechada()) {
+                try { await sessao.navegar(SITE, { esperaMs: 20000 }); } catch (_) { /* confere abaixo */ }
+                ultimaRecarga = Date.now();
+            }
+            const r = await verificar({ mostrar: false });
+            let prazo = await validade();
+            // Token perto de vencer: recarrega o site para ele renovar antes de cair.
+            if (prazo.token_h !== null && prazo.token_h !== undefined && prazo.token_h < 2 && sessao && !sessao.fechada()) {
+                try { await sessao.navegar(SITE, { esperaMs: 20000 }); ultimaRecarga = Date.now(); } catch (_) { /* proxima rodada tenta */ }
+                prazo = { ...await validade(), recarregou: true };
+            }
+            // Sessao de fundo (prazo fixo desde o login) perto do fim: renova o login antes de cair.
+            if (prazo.sessao_h !== null && prazo.sessao_h !== undefined && prazo.sessao_h < renovarAntesH && credenciais()) {
+                const antes = prazo.sessao_h;
+                const relogin = await relogar();
+                if (relogin.ok) await pagina({ mostrar: false });
+                prazo = { ...await validade(), relogou: relogin.ok, relogin_motivo: relogin.motivo, sessao_antes_h: antes };
+                if (!relogin.ok) return { ok: false, erro: `Não consegui renovar o login do robô sozinho (conta ${conta}): ${relogin.motivo}`, ...prazo };
+            }
+            if (esconderJanela) await navegador.esconderJanela(perfil);
+            const venceEm = prazo.sessao_h ? new Date(Date.now() + prazo.sessao_h * 3600000).toISOString() : null;
+            return { ...r, ...prazo, sessao_vence_em: venceEm, login_automatico: Boolean(credenciais()), ultimo_login_auto: ultimoLoginAuto };
+        } catch (erro) {
+            return { ok: false, erro: erro.message };
+        } finally {
+            vigiaAtual = null;
+            terminar();
+        }
+    }
+
+    /** Marca o robo em uso (o vigia espera) enquanto a funcao roda. */
+    const emUsoDe = (fn) => async (...args) => {
+        emUso += 1;
+        if (vigiaAtual) await vigiaAtual; // o vigia termina a conferencia antes do envio usar a janela
+        try { return await fn(...args); } finally { emUso -= 1; ultimoUso = Date.now(); }
+    };
+
+    return {
+        conta, verificar: emUsoDe(verificar), anexarLink: emUsoDe(anexarLink), anexarArquivo: emUsoDe(anexarArquivo),
+        criarCategoriaDespesa: emUsoDe(criarCategoriaDespesa), criarContaFinanceira: emUsoDe(criarContaFinanceira), manterViva, fechar,
+    };
 }
 
 // -----------------------------------------------------------------------------
@@ -307,4 +538,4 @@ function scriptDeContaFinanceira(nome) {
     })()`;
 }
 
-module.exports = { criarRobo, perfilDaConta, anexoPorLink, anexoPorArquivo, anexoExistente, listaComNovo, scriptDeAnexar, scriptDeCategoria, scriptDeContaFinanceira, grupoDaCategoria, SITE, SERVICO, ARQUIVOS };
+module.exports = { criarRobo, credenciaisDoRobo, perfilDaConta, anexoPorLink, anexoPorArquivo, anexoExistente, listaComNovo, scriptDeAnexar, scriptDeCategoria, scriptDeContaFinanceira, grupoDaCategoria, SITE, SERVICO, ARQUIVOS };

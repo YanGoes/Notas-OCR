@@ -179,6 +179,27 @@ test("editar nota aprovada: corrige e continua aprovada; se a aprovacao falhar, 
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM exemplos_treino").get().n, 1);
 });
 
+test("duplicar nota (2 pedagios no mesmo comprovante): copia em revisao, mesma foto, nunca regerada", () => {
+    const { db, cad, id } = cenario();
+    revisao.aprovar(db, id, "Yan");
+    assert.throws(() => revisao.duplicar(db, id, ""), /quem está revisando/);
+    const copia = revisao.duplicar(db, id, "Yan");
+    assert.notEqual(copia.id, id);
+    assert.equal(copia.estado, "AGUARDANDO_REVISAO");
+    const original = orquestrador.lerDespesa(db, id);
+    assert.equal(original.estado, "APROVADO", "a original nao muda");
+    assert.equal(copia.midia_id, original.midia_id);
+    assert.equal(copia.campos.valor.valor, original.campos.valor.valor);
+    assert.equal(copia.campos.copia_de.valor, id);
+    assert.match(copia.pendencias[0], new RegExp(`Cópia da #${id}`));
+    assert.throws(() => orquestrador.regenerarPrevia(db, cad, copia.id), /é cópia/);
+    // A copia se corrige e aprova como qualquer nota.
+    revisao.corrigir(db, cad, copia.id, [{ campo: "valor", valor: "12,30" }], "Yan");
+    assert.equal(revisao.aprovar(db, copia.id, "Yan").estado, "APROVADO");
+    revisao.descartar(db, id, "teste", "Yan");
+    assert.throws(() => revisao.duplicar(db, id, "Yan"), /descartada/);
+});
+
 test("reabrir ou descartar tira o exemplo do treino", () => {
     const { db, id } = cenario();
     revisao.aprovar(db, id, "Yan");

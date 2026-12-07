@@ -214,9 +214,17 @@ function pareceProjeto(cad, texto, pessoa = null) {
 function resolverCartao(cad, texto) {
     const conteudo = normalizar(texto);
     if (!conteudo) return null;
-    const achados = cad.cartoes.filter((cartao) => [cartao.rotulo, cartao.codigo, ...(cartao.apelidos || [])]
-        .some((nome) => contemTermo(conteudo, nome)));
-    return achados.length === 1 ? achados[0] : null;
+    // Mais de um cartao bate ("cartao bb credito" bate CREDITO BB e, pelo "bb",
+    // DEBITO BB): vale o do nome mais especifico (o mais comprido que aparece).
+    // So desempata quando o nome maior CONTEM os outros ("credito inter e c6" continua ambiguo).
+    const achados = cad.cartoes.map((cartao) => {
+        const nomes = [cartao.rotulo, cartao.codigo, ...(cartao.apelidos || [])].map(normalizar).filter((nome) => nome && contemTermo(conteudo, nome));
+        return { cartao, nome: nomes.sort((x, y) => y.length - x.length)[0] || null };
+    }).filter((item) => item.nome);
+    if (achados.length === 1) return achados[0].cartao;
+    const [maior, ...outros] = [...achados].sort((x, y) => y.nome.length - x.nome.length);
+    const contemOsOutros = maior && outros.every((item) => item.nome.length < maior.nome.length && contemTermo(maior.nome, item.nome));
+    return contemOsOutros ? maior.cartao : null;
 }
 
 // ---------------------------------------------------------------------------

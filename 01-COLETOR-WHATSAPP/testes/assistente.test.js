@@ -135,6 +135,18 @@ test("definir_pasta_drive muda so a pasta da foto no Drive, nunca o operador da 
     assert.match(ferramentas.obter("definir_pasta_drive", db).resumir({ ids: [10, 11], operador: "Kelvyn" }), /2 despesas \(#10, #11\)/);
 });
 
+test("mover_para_treino tira notas da esteira (e volta), mas nao mexe em nota lancada na oficial", async () => {
+    const db = bancoComDespesas();
+    const ctx = { db, cad: CAD, pessoa: "Yan" };
+    const r = await ferramentas.executar("mover_para_treino", { ids: [10, 11] }, ctx);
+    assert.deepEqual(r.movidas_para_treino, [10, 11]);
+    assert.equal(db.prepare("SELECT treino_ia_por FROM despesas WHERE id = 10").get().treino_ia_por, "Yan");
+    await ferramentas.executar("mover_para_treino", { id: 10, voltar: true }, ctx);
+    assert.equal(db.prepare("SELECT treino_ia_por FROM despesas WHERE id = 10").get().treino_ia_por, null);
+    assert.match(ferramentas.obter("mover_para_treino", db).resumir({ ids: [10, 11] }), /Treino IA: #10, #11/);
+    await assert.rejects(() => ferramentas.executar("mover_para_treino", { id: 999999 }, ctx), /#999999/);
+});
+
 test("motor da assinatura: comando sem ferramentas embutidas e eventos do stream-json", async () => {
     const args = assinatura.comando({ configMcp: "mcp.json", sessao: "abc" });
     assert.deepEqual(args.slice(args.indexOf("--tools"), args.indexOf("--tools") + 2), ["--tools", ""]);

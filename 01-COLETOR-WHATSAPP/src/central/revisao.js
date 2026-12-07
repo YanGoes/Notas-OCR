@@ -522,6 +522,86 @@ function corrigirAprovada(db, cad, despesaId, alteracoes, autor, opcoesAprovar =
     });
 }
 
+/**
+ * Duplica uma nota (ex.: um comprovante com 2 pedagios iguais que virou uma
+ * despesa so). A copia usa a mesma foto, mensagem e lote, vai para "Para
+ * revisar" com os mesmos campos, e nunca e regerada (nao tem leitura propria).
+ */
+/**
+ * Diz de quem e a nota (ex.: caiu em "Nao identificado" e agora se sabe quem
+ * mandou). Vale para a FOTO inteira (todas as notas dela). Com
+ * `todasDoNumero`, vincula o numero do WhatsApp a pessoa: as outras notas
+ * desse numero e as proximas fotos tambem vao para ela.
+ * A nota passa a ser da pessoa em tudo: aba, pasta do Drive, regras dela.
+ */
+function atribuirNota(db, cad, despesaId, pessoaId, autor, { todasDoNumero = false, regras = {}, hoje = new Date() } = {}) {
+    const quem = String(autor || "").trim();
+    if (!quem) throw new Error("Informe quem está revisando.");
+    const pessoa = (cad.pessoas || []).find((item) => item.id === String(pessoaId || ""));
+    if (!pessoa) throw new Error("Escolha uma pessoa do cadastro.");
+    const despesa = lerDespesa(db, despesaId);
+    if (!despesa) throw new Error(`Despesa #${despesaId} não encontrada.`);
+    if (despesa.estado === ESTADOS.DESCARTADO) throw new Error(`Despesa #${despesaId} está descartada.`);
+    const mensagem = despesa.mensagem_ref ? db.prepare("SELECT * FROM mensagens WHERE id = ?").get(despesa.mensagem_ref) : null;
+    const numeroReal = mensagem && /@(s\.whatsapp\.net|lid)$/.test(String(mensagem.remetente_id || ""));
+    if (todasDoNumero && numeroReal) {
+        const r = vincularRemetente(db, cad, mensagem.remetente_id, pessoa.id, { regras, hoje });
+        db.prepare(`UPDATE despesas SET pasta_drive_operador = NULL, pasta_drive_definida_por = NULL, pasta_drive_definida_em = NULL
+            WHERE mensagem_ref IN (SELECT id FROM mensagens WHERE remetente_id = ?)`).run(String(mensagem.remetente_id));
+        registrarHistorico(db, despesaId, despesa.estado, despesa.estado, `numero_vinculado_a_${pessoa.id}_por_${quem}`);
+        return { pessoa: pessoa.nome, notas: 1 + r.regeradas, numero_vinculado: true, regeradas: r.regeradas };
+    }
+    // So esta foto: as notas da mesma mensagem (foto com 2 notas, copias) vao juntas.
+    const ids = mensagem
+        ? db.prepare("SELECT id FROM despesas WHERE mensagem_ref = ? AND estado <> 'DESCARTADO'").all(mensagem.id).map((l) => l.id)
+        : [Number(despesaId)];
+    transacao(db, () => {
+        if (mensagem) {
+            const interpretacao = lerJson(mensagem.interpretacao, {});
+            interpretacao.atribuicao = { pessoa_id: pessoa.id, por: quem, desde: agora(), origem: "central", enviada_por: mensagem.pessoa_id || null };
+            db.prepare("UPDATE mensagens SET pessoa_id = ?, interpretacao = ? WHERE id = ?").run(pessoa.id, json(interpretacao), mensagem.id);
+        }
+        for (const id of ids) {
+            const linha = lerDespesa(db, id);
+            const campos = { ...linha.campos, remetente: { ...(linha.campos.remetente || {}), valor: pessoa.nome, pessoa_id: pessoa.id, origem: "atribuida_na_central", por: quem } };
+            // A pasta do Drive passa a ser a da pessoa (some a pasta escolhida a mao antes);
+            // a rotina do Drive move a foto que ja estava arquivada.
+            db.prepare(`UPDATE despesas SET campos = ?, atualizado_em = ?, pasta_drive_operador = NULL, pasta_drive_definida_por = NULL, pasta_drive_definida_em = NULL
+                WHERE id = ?`).run(json(campos), agora(), id);
+            registrarHistorico(db, id, linha.estado, linha.estado, `atribuida_a_${pessoa.id}_por_${quem}`);
+        }
+    });
+    // Previa refeita com as regras da pessoa (so as que ninguem corrigiu ainda).
+    let regeradas = 0;
+    for (const id of ids) {
+        try { regenerarPrevia(db, cad, id, { regras, hoje }); regeradas += 1; } catch (_) { /* corrigida/aprovada: so troca o dono */ }
+    }
+    return { pessoa: pessoa.nome, notas: ids.length, numero_vinculado: false, regeradas };
+}
+
+function duplicar(db, despesaId, autor) {
+    const quem = String(autor || "").trim();
+    if (!quem) throw new Error("Informe quem está revisando.");
+    const despesa = lerDespesa(db, despesaId);
+    if (!despesa) throw new Error(`Despesa #${despesaId} não encontrada.`);
+    if (despesa.estado === ESTADOS.DESCARTADO) throw new Error(`Despesa #${despesaId} está descartada; não dá para duplicar.`);
+    const campos = { ...structuredClone(despesa.campos), copia_de: { valor: Number(despesaId), por: quem, em: agora() } };
+    const pendencias = [`Cópia da #${despesaId} (feita por ${quem}): confira o valor e os dados desta nota.`];
+    const original = db.prepare("SELECT pasta_drive_operador, pasta_drive_definida_por, pasta_drive_definida_em FROM despesas WHERE id = ?").get(despesaId);
+    return transacao(db, () => {
+        const { lastInsertRowid } = db.prepare(`INSERT INTO despesas (documento_id, midia_id, mensagem_ref, lote_id, estado, campos, campos_originais, pendencias, avisos,
+                duplicada_de, criado_em, atualizado_em, pasta_drive_operador, pasta_drive_definida_por, pasta_drive_definida_em)
+            VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`).run(
+            despesa.midia_id ?? null, despesa.mensagem_ref ?? null, despesa.lote_id ?? null, ESTADOS.AGUARDANDO_REVISAO,
+            json(campos), json(campos), json(pendencias), json(despesa.avisos || []), agora(), agora(),
+            original?.pasta_drive_operador ?? null, original?.pasta_drive_definida_por ?? null, original?.pasta_drive_definida_em ?? null);
+        const novaId = Number(lastInsertRowid);
+        registrarHistorico(db, novaId, null, ESTADOS.AGUARDANDO_REVISAO, `duplicada da #${despesaId} por ${quem}`);
+        registrarHistorico(db, Number(despesaId), despesa.estado, despesa.estado, `duplicada por ${quem}: cópia #${novaId}`);
+        return lerDespesa(db, novaId);
+    });
+}
+
 /** Descarta (nao e despesa, foto ilegivel, duplicata confirmada...). Sai do treino. */
 function descartar(db, despesaId, motivo, autor) {
     const quem = String(autor || "").trim();
@@ -808,7 +888,8 @@ function listar(db, { aba = "revisar", limite = 300, operador = null, tipo = nul
     const nomes = nomesDasPessoas(cad);
     const porOperador = new Map();
     for (const pessoa of cad?.pessoas || []) {
-        if (pessoa.papel === "OPERADOR") porOperador.set(pessoa.id, { id: pessoa.id, nome: pessoa.nome, total: 0 });
+        // Operadores e quem tem pasta de notas no Drive (ex.: Rodrigo, gestor que tambem manda nota).
+        if (pessoa.papel === "OPERADOR" || pessoa.pasta_drive) porOperador.set(pessoa.id, { id: pessoa.id, nome: pessoa.nome, total: 0 });
     }
     // Operadores e tipos: contados so com aba/periodo (sem o proprio filtro de operador/tipo),
     // para os chips/select mostrarem quanto tem de cada opcao mesmo com outro filtro ja escolhido.
@@ -849,6 +930,9 @@ function detalhar(db, despesaId) {
         ...despesa,
         midia,
         mensagem: mensagem ? { ...mensagem, vinculada: Boolean(mensagem.pessoa_id) } : null,
+        // De quem e a nota (mesma regra da lista/abas). null = "Nao identificado".
+        operador: mensagem?.pessoa_id || despesa.campos?.remetente?.pessoa_id || null,
+        numero_whatsapp: /@(s\.whatsapp\.net|lid)$/.test(String(mensagem?.remetente_id || "")),
         documento: documento ? {
             indice: documento.indice, papel: documento.papel,
             leitura: { fornecedor: ocr.fornecedor, cnpj: ocr.cnpj, data: ocr.data, hora: ocr.hora, valor: ocr.valor, confianca: ocr.confianca,
@@ -1039,7 +1123,7 @@ function comentariosParaIa(db, limite = 50) {
 module.exports = {
     comentarParaIa, comentariosParaIa,
     CAMPOS, ESTADOS, ABAS, TIPOS_ERRO, SEM_OPERADOR, erroSugerido, nomesDasPessoas,
-    opcoes, listar, buscar, contarAbas, detalhar, corrigir, corrigirAprovada, aprovar, aprovarVarias, descartar, reabrir, moverParaTreino, vincularRemetente, metricas, remetentesNaoVinculados, ignorarRemetente,
+    opcoes, listar, buscar, contarAbas, detalhar, corrigir, corrigirAprovada, duplicar, atribuirNota, aprovar, aprovarVarias, descartar, reabrir, moverParaTreino, vincularRemetente, metricas, remetentesNaoVinculados, ignorarRemetente,
     regenerar: regenerarPrevia, regenerarPendentes, marcarNaoUsarNoTreino, CAMPOS_EXCLUIVEIS_DO_TREINO,
     valorDoCampo: valorDe,
 };

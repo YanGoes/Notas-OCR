@@ -214,5 +214,11 @@
       "categoria": "ESTACIONAMENTO",
       "exige_veiculo": false
     }
-  ]
+  ],
+  "descartar_fotos_sem_nota": {
+    "operadores": [
+      "rodrigo"
+    ],
+    "observacao": "Fotos sem nada de nota (print, foto de ambiente) desses operadores ja caem descartadas. Pedido do Yan em 26/11/2026."
+  }
 }

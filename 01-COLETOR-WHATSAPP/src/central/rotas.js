@@ -138,6 +138,13 @@ function criarRotas({ db = banco, cad = () => cadastros.carregar(), identificarR
     rotas.post("/despesas/aprovar-varias", responder((req) => revisao.aprovarVarias(db(), req.body?.ids, req.body?.autor)));
     rotas.post("/despesas/:id/aprovar",responder((req) => revisao.aprovar(db(), idDe(req), req.body?.autor,
         { naoUsarNoTreino: Array.isArray(req.body?.nao_usar_no_treino) ? req.body.nao_usar_no_treino.map(String) : [] })));
+    // Duplicar (ex.: 2 pedagios iguais no mesmo comprovante): a copia vai para "Para revisar".
+    // Mudar de quem e a nota vale mesmo depois de lancada: so muda a aba e a pasta
+    // do Drive na Central (no Conta Azul nada muda).
+    rotas.post("/despesas/:id/atribuir", responder((req) => {
+        return revisao.atribuirNota(db(), cad(), idDe(req), req.body?.pessoa_id, req.body?.autor, { todasDoNumero: Boolean(req.body?.todas_do_numero) });
+    }));
+    rotas.post("/despesas/:id/duplicar", responder((req) => revisao.duplicar(db(), idDe(req), req.body?.autor)));
     // "Editar" numa nota aprovada: corrige e continua aprovada (tudo ou nada).
     rotas.post("/despesas/:id/corrigir-aprovada", responder((req) => {
         travarSeLancada(idDe(req), "corrigir");

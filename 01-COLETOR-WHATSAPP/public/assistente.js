@@ -74,7 +74,10 @@
                 while (i < linhas.length && /^\s*\|.*\|\s*$/.test(linhas[i])) tabela.push(linhas[i++]);
                 i -= 1;
                 const celulas = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
-                const [cabeca, ...resto] = tabela.filter((l) => !/^\s*\|[\s:|-]+\|\s*$/.test(l));
+                // Linha separadora tem de ter traco ("|---|"): sem isso, um cabecalho que comeca
+                // com celula vazia ("| | Rodrigo |"), chegando aos pedacos, sumia e quebrava a tela.
+                const [cabeca, ...resto] = tabela.filter((l) => !/^\s*\|[\s:|-]*-[\s:|-]*\|\s*$/.test(l));
+                if (!cabeca) continue;
                 saida.push(`<div class="ass-tabela"><table><thead><tr>${celulas(cabeca).map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>${
                     resto.map((l) => `<tr>${celulas(l).map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
             } else if (/^\s*[-*]\s+/.test(linha)) {
@@ -195,8 +198,11 @@
                     .map((exemplo) => el("li", {}, el("button", { type: "button", class: "ass-exemplo", onclick: () => { document.getElementById("assTexto").value = exemplo; enviar(); } }, exemplo))))));
         } else {
             const conversa = await api(`/conversas/${id}`);
-            for (const m of conversa.mensagens) area.append(bolha(m.papel, m.texto, m.dados));
-            for (const p of conversa.propostas) area.append(cartaoProposta(p));
+            // Avisos do programa ("Feito: …", "Não deu certo: …") e cartões de ações ja decididas
+            // nao aparecem (pedido do Yan, 23/11/2026): o assistente conta o resultado na resposta.
+            // Continuam gravados: e por eles que o assistente sabe o que deu certo.
+            for (const m of conversa.mensagens) if (m.papel !== "sistema") area.append(bolha(m.papel, m.texto, m.dados));
+            for (const p of conversa.propostas) if (!p.status || p.status === "PENDENTE") area.append(cartaoProposta(p));
             area.scrollTop = area.scrollHeight;
         }
         await listarConversas();

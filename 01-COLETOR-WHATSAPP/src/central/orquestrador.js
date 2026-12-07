@@ -29,7 +29,7 @@ const doOperador = (db, pessoaId, excluir = []) => ({
 /** Callback para a regra perguntar "quantas pessoas este operador disse recentemente?". */
 const consultaPessoas = (db, { pessoaId, remetenteId, excluir = [] }) =>
     (tipo, data) => pessoasDeclaradasRecentes(db, { pessoaId, remetenteId, data, tipo, excluirDespesas: excluir });
-const { INTENCOES, interpretar } = require("./interpretador");
+const { INTENCOES, interpretar, dataNosDias, textoDosDias } = require("./interpretador");
 
 function momentoDaMeta(meta = {}) {
     if (Number(meta.recebido_em_ms)) return new Date(Number(meta.recebido_em_ms)).toISOString();
@@ -112,6 +112,64 @@ function regenerarVarias(db, cad, ids, opcoes) {
  * @param {object} [entrada.regras]
  * @returns {{midiaId:number, repetida:boolean, despesas:number[]}}
  */
+/**
+ * Nota atribuida por mensagem ("notas a seguir sao do Everson"): o contexto e
+ * o do grupo da pessoa atribuida, e a nota avisa quem atribuiu.
+ */
+function ajustarAtribuicao(db, cad, identificacao, ctx, momento) {
+    if (identificacao?.origem !== "atribuida_por_mensagem") return ctx;
+    const daPessoa = contexto.contextoDaPessoa(db, cad, identificacao.pessoa.id, momento);
+    if (!daPessoa) return ctx;
+    // Cabecalho ("Despesas do dia 25/10 / Cartao / Centro de custo") encaminhado
+    // DEPOIS da mensagem de atribuicao e da pessoa atribuida: ele vale. O que quem
+    // mandou disse antes (as coisas dele) nao vale para a pessoa.
+    const desde = identificacao.atribuicao?.desde || "";
+    const depois = (quando) => Boolean(quando && desde && String(quando) >= String(desde));
+    return {
+        ...daPessoa,
+        lote: depois(ctx.lote?.criado_em) ? ctx.lote : daPessoa.lote,
+        projeto: depois(ctx.projeto?.desde) ? ctx.projeto : daPessoa.projeto,
+    };
+}
+function avisoAtribuicao(cad, identificacao) {
+    if (identificacao?.origem !== "atribuida_por_mensagem") return null;
+    const a = identificacao.atribuicao || {};
+    const nome = (id) => (cad.pessoas || []).find((p) => p.id === id)?.nome || id || "?";
+    if (a.origem === "central") return `Nota atribuída a ${identificacao.pessoa.nome} por ${a.por || "?"} na Central (chegou como "Não identificado" ou de outra pessoa).`;
+    const quando = a.desde ? new Date(a.desde).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+    return `Nota do ${identificacao.pessoa.nome}: enviada por ${nome(a.enviada_por || identificacao.enviada_por || a.por)} depois da mensagem "notas a seguir" de ${nome(a.por)}${quando ? ` (${quando})` : ""}.`;
+}
+function comAvisoAtribuicao(previa, cad, identificacao) {
+    const aviso = avisoAtribuicao(cad, identificacao);
+    if (aviso) previa.avisos = [aviso, ...(previa.avisos || [])];
+    // "Notas dos dias 18 a 22 sao do Everson": nota de outro dia vem para conferir.
+    const dias = identificacao?.atribuicao?.dias;
+    const data = previa.campos?.data_competencia?.valor;
+    if (aviso && dias && data && !dataNosDias(data, dias)) {
+        const anoDosDias = (dias.dias?.[0] || dias.de || dias.ate || "").slice(0, 4);
+        // Ano diferente (ex.: leitura deu 2020 em vez de 2026): mostra o ano, senao fica "26/10 fora de 26/10".
+        const br = `${data.slice(8, 10)}/${data.slice(5, 7)}${anoDosDias && data.slice(0, 4) !== anoDosDias ? `/${data.slice(0, 4)} (ano diferente: confira o ano)` : ""}`;
+        previa.pendencias = [...(previa.pendencias || []), `Nota de ${br}, fora dos dias da mensagem que mandou as notas para ${identificacao.pessoa.nome} (${textoDosDias(dias)}). Confira se ela é mesmo de ${identificacao.pessoa.nome}.`];
+        previa.estado = "AGUARDANDO_REVISAO";
+    }
+    return previa;
+}
+
+const MOTIVO_SEM_NOTA = "descartada automaticamente: a foto não é nota (sem valor, data, CNPJ, itens nem chave fiscal)";
+
+/**
+ * A leitura nao achou NADA de comprovante (nem valor, nem data, nem CNPJ, nem
+ * itens, nem chave fiscal) e a legenda nao declara valor: nao e nota. So vale
+ * para os operadores listados em regras.json -> descartar_fotos_sem_nota.operadores.
+ */
+function descartarFotoSemNota(regras, pessoaId, ocr = {}, legenda = {}) {
+    const operadores = (regras?.descartar_fotos_sem_nota?.operadores || []).map((p) => String(p).toLowerCase());
+    if (!pessoaId || !operadores.includes(String(pessoaId).toLowerCase())) return false;
+    if (legenda?.valor_declarado) return false;
+    return ocr.valor == null && !ocr.data && !ocr.cnpj && !(ocr.itens || []).length
+        && !ocr.chave_fiscal && !ocr.chave_fiscal_prefixo;
+}
+
 function processarFoto(db, cad, { arquivo, sha256, meta = {}, brutoAzure = null, modelId = "prebuilt-receipt", erroLeitura = null, regras = {}, hoje = new Date(), obterHabitos = null }) {
     const existente = db.prepare("SELECT id FROM midias WHERE arquivo = ?").get(String(arquivo));
     if (existente) {
@@ -126,7 +184,7 @@ function processarFoto(db, cad, { arquivo, sha256, meta = {}, brutoAzure = null,
         grupoId, mensagemId: String(meta.id_mensagem || `arquivo:${arquivo}`), remetenteId,
         remetenteNome: meta.remetente_nome || null, enviadaEm: momento, texto: meta.legenda || "", temMidia: true,
     });
-    const ctx = contexto.contextoPara(db, cad, { grupoId, remetenteId, momento });
+    const ctx = ajustarAtribuicao(db, cad, registro.pessoa, contexto.contextoPara(db, cad, { grupoId, remetenteId, momento }), momento);
 
     return transacao(db, () => {
         // A mesma imagem (byte a byte) ja chegou antes: nenhuma despesa nova.
@@ -150,7 +208,7 @@ function processarFoto(db, cad, { arquivo, sha256, meta = {}, brutoAzure = null,
             pessoasRecentes: consultaPessoas(db, { pessoaId: registro.pessoa?.pessoa?.id, remetenteId }), ...doOperador(db, registro.pessoa?.pessoa?.id) };
 
         if (!brutoAzure) {
-            const previa = montarPrevia({ ...base, ocr: { erro_leitura: erroLeitura } });
+            const previa = comAvisoAtribuicao(montarPrevia({ ...base, ocr: { erro_leitura: erroLeitura } }), cad, registro.pessoa);
             previa.pendencias.unshift(`Leitura automática falhou${erroLeitura ? `: ${erroLeitura}` : ""}. Leia a imagem manualmente.`);
             const id = inserirDespesa(db, { midiaId, mensagemRef: registro.mensagemRef, loteId: ctx.lote?.id, previa, estado: "AGUARDANDO_REVISAO" });
             return { midiaId, repetida: false, despesas: [id] };
@@ -171,7 +229,7 @@ function processarFoto(db, cad, { arquivo, sha256, meta = {}, brutoAzure = null,
             idPorIndice.set(documento.indice, Number(documentoId));
             if (documento.papel !== "PRINCIPAL") continue;
 
-            const previa = montarPrevia({ ...base, ocr: documento.ocr });
+            const previa = comAvisoAtribuicao(montarPrevia({ ...base, ocr: documento.ocr }), cad, registro.pessoa);
 
             // Mesma nota fiscal (chave NFC-e) ja registrada em outra foto: nao gera despesa nova.
             const mesmaNota = chave ? db.prepare(`
@@ -191,6 +249,15 @@ function processarFoto(db, cad, { arquivo, sha256, meta = {}, brutoAzure = null,
             if (parecida) {
                 previa.pendencias.push(`Possível duplicidade com a despesa #${parecida.despesa_id} (mesmo emissor, data, valor e hora). Confirme se são compras diferentes.`);
                 previa.estado = "AGUARDANDO_REVISAO";
+            }
+            // Operador marcado em regras.json (descartar_fotos_sem_nota): foto sem
+            // nada de nota (print, foto de ambiente...) ja cai descartada.
+            if (!parecida && descartarFotoSemNota(regras, registro.pessoa?.pessoa?.id, documento.ocr, legenda)) {
+                const id = inserirDespesa(db, { documentoId: Number(documentoId), midiaId, mensagemRef: registro.mensagemRef,
+                    loteId: ctx.lote?.id, previa, estado: "DESCARTADO" });
+                registrarHistorico(db, id, "DESCARTADO", "DESCARTADO", MOTIVO_SEM_NOTA);
+                despesas.push(id);
+                continue;
             }
             despesas.push(inserirDespesa(db, { documentoId: Number(documentoId), midiaId, mensagemRef: registro.mensagemRef,
                 loteId: ctx.lote?.id, previa, duplicadaDe: parecida?.despesa_id || null }));
@@ -263,18 +330,20 @@ function regenerarPrevia(db, cad, despesaId, { regras = {}, hoje = new Date() } 
     if (db.prepare("SELECT 1 FROM correcoes WHERE despesa_id = ? LIMIT 1").get(despesaId)) {
         throw new Error(`Despesa #${despesaId} já tem correções humanas; não será regerada.`);
     }
+    if (despesa.campos?.copia_de) throw new Error(`Despesa #${despesaId} é cópia da #${despesa.campos.copia_de.valor}; não é regerada.`);
     const mensagem = despesa.mensagem_ref ? db.prepare("SELECT * FROM mensagens WHERE id = ?").get(despesa.mensagem_ref) : null;
     if (!mensagem) throw new Error(`Despesa #${despesaId} sem mensagem de origem.`);
     const midia = despesa.midia_id ? db.prepare("SELECT * FROM midias WHERE id = ?").get(despesa.midia_id) : null;
     const documento = despesa.documento_id ? db.prepare("SELECT * FROM documentos WHERE id = ?").get(despesa.documento_id) : null;
     const momento = midia?.recebida_em || mensagem.enviada_em;
 
-    const identificacao = contexto.identificar(db, cad, mensagem.remetente_id, mensagem.remetente_nome);
-    const interpretacao = interpretar(cad, { texto: mensagem.texto || "", temMidia: Boolean(midia), pessoa: identificacao.pessoa,
+    const identificacao = contexto.identificacaoDaMensagem(db, cad, mensagem);
+    const quemMandou = identificacao.origem === "atribuida_por_mensagem" ? contexto.identificar(db, cad, mensagem.remetente_id, mensagem.remetente_nome) : identificacao;
+    const interpretacao = interpretar(cad, { texto: mensagem.texto || "", temMidia: Boolean(midia), pessoa: quemMandou.pessoa,
         nomeRemetente: mensagem.remetente_nome, referencia: mensagem.enviada_em });
     const legenda = aplicarCorrecoes(db, cad, { ...(interpretacao.dados || {}), texto: mensagem.texto || "" },
         { grupoId: mensagem.grupo_id, mensagemId: midia?.mensagem_id, remetenteId: mensagem.remetente_id, pessoa: identificacao.pessoa });
-    const ctx = contexto.contextoPara(db, cad, { grupoId: mensagem.grupo_id, remetenteId: mensagem.remetente_id, momento });
+    const ctx = ajustarAtribuicao(db, cad, identificacao, contexto.contextoPara(db, cad, { grupoId: mensagem.grupo_id, remetenteId: mensagem.remetente_id, momento }), momento);
     const projetoTexto = legenda.projeto_texto || ctx.projeto?.texto;
     const politica = contexto.politicaCartao(db, projetoTexto ? contexto.chaveProjeto(cad, projetoTexto, identificacao.pessoa).chave : null, momento);
     const leituraFalhou = Boolean(midia) && !documento;
@@ -283,6 +352,7 @@ function regenerarPrevia(db, cad, despesaId, { regras = {}, hoje = new Date() } 
     const previa = montarPrevia({ ocr, legenda, contexto: ctx, politica, identificacao, cad, regras, hoje,
         pessoasRecentes: consultaPessoas(db, { pessoaId: identificacao.pessoa?.id, remetenteId: mensagem.remetente_id, excluir: [despesaId] }),
         habitos: habitosDoOperador(db, identificacao.pessoa?.id), ...doOperador(db, identificacao.pessoa?.id, [despesaId]) });
+    comAvisoAtribuicao(previa, cad, identificacao);
     if (leituraFalhou) previa.pendencias.unshift("Leitura automática falhou. Leia a imagem manualmente.");
     if (despesa.duplicada_de) previa.pendencias.push(`Possível duplicidade com a despesa #${despesa.duplicada_de} (mesmo emissor, data, valor e hora). Confirme se são compras diferentes.`);
     const estado = previa.pendencias.length ? "AGUARDANDO_REVISAO" : "CLASSIFICADO";

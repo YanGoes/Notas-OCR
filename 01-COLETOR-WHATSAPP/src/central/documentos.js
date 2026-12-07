@@ -120,6 +120,44 @@ function colunasDaFoto(analise) {
     return colunas;
 }
 
+// Recibos de pedagio empilhados na mesma foto (ex.: #579, 16/11/2026: dois "Registro
+// de Passagem Veicular" um embaixo do outro). O Azure devolve UM documento so, com
+// dois valores, e a leitura ficava sem valor. Cada recibo vira uma nota.
+const RE_CABECALHO_PEDAGIO = /registro\s+de\s+passagem|recibo\s+de\s+ped[aá]gio|comprovante\s+de\s+passagem|cupom\s+de\s+ped[aá]gio/i;
+
+/** Textos de cada recibo de pedagio empilhado (null se nao for o caso). */
+function recibosEmpilhados(conteudo) {
+    const linhas = String(conteudo || "").split(/\r?\n/);
+    const inicios = linhas.map((linha, i) => (RE_CABECALHO_PEDAGIO.test(linha) ? i : -1)).filter((i) => i >= 0);
+    if (inicios.length < 2) return null;
+    const blocos = inicios.map((inicio, k) => linhas.slice(k === 0 ? 0 : inicio, inicios[k + 1] ?? linhas.length).join("\n"));
+    // So separa se cada recibo tem o seu valor em dinheiro.
+    return blocos.every((bloco) => /R\$\s*\d+[.,]\d{2}/.test(bloco)) ? blocos : null;
+}
+
+/**
+ * Le cada recibo empilhado pelo proprio texto (valor, hora, placa) e completa o
+ * que o pedaco nao traz com a leitura da foto inteira: fornecedor, data e placa
+ * sao os mesmos (mesma praca de pedagio, mesma viagem, mesmo carro).
+ */
+function recibosLidos(bruto, textos, docType, modelId) {
+    const geral = normalizarResultadoAzure(bruto, modelId);
+    return textos.map((texto, i) => {
+        const ocr = normalizarResultadoAzure({ analyzeResult: { content: texto, documents: [{ docType, fields: {} }] } }, modelId);
+        const data = texto.match(/\b(\d{2})[./](\d{2})[./](\d{4})\b/);
+        const hora = texto.match(/\b([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?\b/);
+        return {
+            ...ocr,
+            fornecedor: ocr.fornecedor || geral.fornecedor || null,
+            cnpj: ocr.cnpj || geral.cnpj || null,
+            data: ocr.data || (data ? `${data[3]}-${data[2]}-${data[1]}` : null) || geral.data || null,
+            hora: ocr.hora || (hora ? `${hora[1]}:${hora[2]}:${hora[3] || "00"}` : null),
+            placa: ocr.placa || geral.placa || null,
+            separada_da_foto: { metodo: "recibos_empilhados", recibo: i + 1, total: textos.length },
+        };
+    });
+}
+
 /**
  * Normaliza a resposta bruta do Azure em 1..N documentos.
  * @returns {Array<{indice:number, ocr:object, papel:'PRINCIPAL'|'COMPLEMENTAR', principal_indice:number|null}>}
@@ -130,7 +168,10 @@ function dividirDocumentos(bruto, modelId = "prebuilt-receipt") {
     const conteudo = String(analise.content || "");
 
     const colunas = documentos.length <= 1 ? colunasDaFoto(analise) : null;
-    const lidos = colunas
+    const empilhados = !colunas && documentos.length <= 1 ? recibosEmpilhados(conteudo) : null;
+    const lidos = empilhados
+        ? recibosLidos(bruto, empilhados, documentos[0]?.docType, modelId)
+        : colunas
         // Lado a lado: cada coluna e lida pelo texto (os campos estruturados do
         // Azure misturavam as duas notas e nao servem).
         ? colunas.map((texto, i) => ({
@@ -183,4 +224,4 @@ function impressaoDigital(ocr) {
     return [emissor, ocr.data, valor, ocr.hora || "sem-hora"].join("|");
 }
 
-module.exports = { dividirDocumentos, colunasDaFoto, pareceViaDePagamento, chaveNfce, impressaoDigital, textoDoDocumento };
+module.exports = { dividirDocumentos, recibosEmpilhados, colunasDaFoto, pareceViaDePagamento, chaveNfce, impressaoDigital, textoDoDocumento };

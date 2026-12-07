@@ -37,7 +37,90 @@ const INTENCOES = Object.freeze({
     ORIENTACAO_GERENCIA: "ORIENTACAO_GERENCIA",
     // Conta de adiantamento/reembolso ("Pix Murillo... Saldo"): nao muda contexto.
     ACERTO_FINANCEIRO: "ACERTO_FINANCEIRO",
+    // "Notas a seguir sao do Everson": as proximas notas de quem escreveu vao
+    // para a pessoa citada (so vale de gestor/administrativo). "Fim" encerra.
+    ATRIBUICAO_OPERADOR: "ATRIBUICAO_OPERADOR",
 });
+
+// --- Atribuicao de notas a outra pessoa (23/11/2026) ---------------------------
+// Ex.: "Notas a seguir lançar na conta do Everson", "notas referentes ao Everson",
+// "as próximas são do Almir". Encerrar: "fim", "acabou", "pronto, terminei",
+// "notas a seguir são minhas".
+const RE_ATRIB_ASSUNTO = /\b(notas?|notinhas?|comprovantes?|cupons?|recibos?|despesas?|fotos?|lancamentos?|proximas?|seguintes?|a seguir|abaixo)\b/;
+const RE_ATRIB_LIGACAO = /\b(seguem? (as |os )?(notas?|comprovantes?|recibos?|cupons?|despesas?) d[oa]s?|a seguir|seguintes?|proximas?|abaixo|referentes?|referencia|sao d[oa]s?|e d[oa]|conta d[oa]|nome d[oa]|lancar (n|em nome d)[oa]|lanca (n|em nome d)[oa]|lance (n|em nome d)[oa]|pertencem|vao (pr[oa]|para [oa]|n[oa])|cair (n|na aba d)[oa]|aba d[oa]|atribuir (a|ao|para)|ir(em)? (para|pr[oa]|pra)( [oa])?|vai (para|pr[oa]|pra)( [oa])?|lancad[oa]s? (n|em nome d|na conta d|na aba d)[oa]|devem ser d[oa])\b/;
+const RE_ATRIB_FIM = /^(fim|acabou|acabaram|terminou|terminei|encerra|encerrar|encerrado|encerrada|pronto)( (das|dos|de|do|da) .*| terminei| acabou| e isso)?$/;
+const MESES = { janeiro: 1, fevereiro: 2, marco: 3, abril: 4, maio: 5, junho: 6, julho: 7, agosto: 8, setembro: 9, outubro: 10, novembro: 11, dezembro: 12 };
+
+/**
+ * Dias citados na mensagem de atribuicao: "de 18/11 a 22/11" -> { de, ate };
+ * "dia 20/11" / "dias 18, 19 e 20 de novembro" -> { dias: [...] };
+ * "20/11 em diante" / "a partir de 20/11" -> { de }. Sem data: null.
+ */
+function diasDaAtribuicao(texto, referencia) {
+    const normal = normalizar(String(texto || "").replace(/(\d)\/(\d)/g, "$1 barra $2"));
+    const ref = new Date(referencia || Date.now());
+    const iso = (dia, mes, ano) => dataComAno(`${dia}/${mes}${ano ? `/${ano}` : ""}`, ref);
+    const datas = [...normal.matchAll(/\b(\d{1,2}) barra (\d{1,2})(?: barra (\d{2,4}))?\b/g)]
+        .map((m) => iso(m[1], m[2], m[3] && m[3].length === 2 ? `20${m[3]}` : m[3])).filter(Boolean);
+    const emDiante = /\b(em diante|a partir d[oa]?|desde)\b/.test(normal);
+    if (datas.length >= 2 && /\b\d{1,2} barra \d{1,2}(?: barra \d{2,4})? (a|ate|ao) (o )?(dia )?\d/.test(normal)) {
+        const [de, ate] = [datas[0], datas[1]].sort();
+        return { de, ate };
+    }
+    if (datas.length === 1 && emDiante) return { de: datas[0] };
+    if (datas.length) return { dias: [...new Set(datas)].sort() };
+    // "dias 18, 19 e 20 de novembro" / "dias 18, 19 e 20" (mes atual)
+    const lista = normal.match(/\bdias? ((?:\d{1,2}(?: e | )?)+)(?:de (janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro))?/);
+    if (lista) {
+        const mes = lista[2] ? MESES[lista[2]] : ref.getMonth() + 1;
+        const dias = (lista[1].match(/\d{1,2}/g) || []).map((d) => iso(d, mes)).filter(Boolean);
+        if (dias.length) return emDiante && dias.length === 1 ? { de: dias[0] } : { dias: [...new Set(dias)].sort() };
+    }
+    return null;
+}
+
+/** A data da nota esta dentro dos dias da atribuicao? (sem dias = sempre) */
+function dataNosDias(data, periodo) {
+    if (!periodo || !data) return true;
+    if (periodo.dias) return periodo.dias.includes(data);
+    return (!periodo.de || data >= periodo.de) && (!periodo.ate || data <= periodo.ate);
+}
+
+/** "18/11 a 22/11", "20/11", "18/11, 19/11 e 20/11", "a partir de 20/11". */
+function textoDosDias(periodo) {
+    if (!periodo) return "";
+    const br = (d) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+    if (periodo.dias) return periodo.dias.length === 1 ? br(periodo.dias[0]) : `${periodo.dias.slice(0, -1).map(br).join(", ")} e ${br(periodo.dias.at(-1))}`;
+    if (periodo.de && periodo.ate) return `${br(periodo.de)} a ${br(periodo.ate)}`;
+    return periodo.de ? `a partir de ${br(periodo.de)}` : "";
+}
+
+const RE_ATRIB_MINHAS = /\b(a seguir|seguintes|proximas|abaixo)\b.*\b(sao minhas|minhas|meu nome|minha conta)\b/;
+
+/**
+ * Pessoa a quem as proximas notas devem ir. { pessoa_id } | { encerrar: true } | null.
+ * So texto curto (ate ~25 palavras), sem foto, com o nome de uma pessoa do cadastro.
+ */
+function atribuicaoNaFrase(cad, texto) {
+    const normal = normalizar(texto);
+    // Datas nao contam no tamanho: "notas a seguir do Everson" + 15 datas (23/11/2026) e curta.
+    if (!normal || normal.split(" ").filter((palavra) => !/^\d+$/.test(palavra)).length > 25) return null;
+    if (RE_ATRIB_FIM.test(normal) || RE_ATRIB_MINHAS.test(normal)) return { encerrar: true };
+    // "notas do Everson" + lista de datas, texto curto: tambem e atribuicao
+    // ("as notas do Everson estao erradas" nao: sem datas / texto comprido).
+    const palavras = normal.split(" ").filter((palavra) => !/^\d+$/.test(palavra));
+    const listaDeDatas = /\b\d{1,2} \d{1,2}\b/.test(normal) && palavras.length <= 6 && /\b(notas?|comprovantes?|despesas?) d[oa]s? /.test(normal);
+    if (!RE_ATRIB_ASSUNTO.test(normal) || !(RE_ATRIB_LIGACAO.test(normal) || listaDeDatas)) return null;
+    const citadas = (cad?.pessoas || []).filter((pessoa) => pessoa.papel !== "INSTITUCIONAL" && [pessoa.nome, normalizar(pessoa.nome).split(" ")[0], ...(pessoa.apelidos || [])]
+        .some((nome) => nome && contemTermo(normal, nome)));
+    const unicas = [...new Map(citadas.map((pessoa) => [pessoa.id, pessoa])).values()];
+    return unicas.length === 1 ? { pessoa_id: unicas[0].id, nome: unicas[0].nome } : null;
+}
+
+/** Quem pode mandar as notas para outra pessoa: gestores e administrativo (Yan, Vanessa, Rodrigo...). */
+function podeAtribuir(pessoa) {
+    return Boolean(pessoa && (["ADMINISTRATIVO", "GESTOR"].includes(pessoa.papel) || pessoa.autoridade_financeira));
+}
 
 // Tipos de despesa reconhecidos no texto do operador (palavra inteira).
 const TIPOS_TEXTO = [
@@ -408,6 +491,20 @@ function interpretar(cad, { texto = "", temMidia = false, pessoa = null, nomeRem
 
     if (!bruto) return resultado(temMidia ? INTENCOES.INFORMACAO_DESPESA : INTENCOES.CONVERSA_IRRELEVANTE);
 
+    // "Notas a seguir são do Everson" (antes de tudo: cita nome e pode citar projeto).
+    if (!temMidia) {
+        const atribuicao = atribuicaoNaFrase(cad, bruto);
+        // "Fim"/"pronto" so encerra para quem pode atribuir (operador diz "pronto" toda hora).
+        if (atribuicao && !(atribuicao.encerrar && !podeAtribuir(pessoa))) {
+            if (!atribuicao.encerrar) {
+                const dias = diasDaAtribuicao(bruto, referencia);
+                if (dias) atribuicao.dias = dias;
+            }
+            dados.atribuicao = atribuicao;
+            return resultado(INTENCOES.ATRIBUICAO_OPERADOR, { exige_autoridade: true, autorizada: podeAtribuir(pessoa) });
+        }
+    }
+
     // Instrucao de cartao por projeto: so vale de quem tem autoridade financeira.
     const cartaoNaFrase = dados.pagamento?.cartao ? dados.pagamento : pagamentoDaLinha(cad, bruto);
     if (!temMidia && cartaoNaFrase?.cartao && RE_VIGENCIA.test(bruto)) {
@@ -467,4 +564,4 @@ function projetoNaFrase(cad, frase) {
     return depoisDeProjeto ? depoisDeProjeto[1].trim() : null;
 }
 
-module.exports = { interpretar, extrair, tipoDoTexto, pagamentoDaLinha, INTENCOES };
+module.exports = { interpretar, extrair, tipoDoTexto, pagamentoDaLinha, atribuicaoNaFrase, podeAtribuir, diasDaAtribuicao, dataNosDias, textoDosDias, INTENCOES };
