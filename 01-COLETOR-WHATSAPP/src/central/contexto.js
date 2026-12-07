@@ -46,6 +46,44 @@ function identificar(db, cad, remetenteId, nomeExibido) {
  *
  * @returns {{mensagemRef:number, interpretacao:object, pessoa:object, loteId:number|null, nova:boolean}}
  */
+// Atribuicao ("notas a seguir sao do Everson") vale ate "fim", ate outra
+// atribuicao de quem escreveu, ou por ate 12 h.
+const HORAS_ATRIBUICAO = 12;
+
+/**
+ * Atribuicao vigente para as notas de um remetente num grupo, naquele momento.
+ * @returns {{ pessoa_id, por, desde, evento_id } | null}
+ */
+function atribuicaoVigente(db, { grupoId, remetenteId, momento }) {
+    const ate = new Date(momento || Date.now()).toISOString();
+    const desde = new Date(new Date(ate).getTime() - HORAS_ATRIBUICAO * 3600 * 1000).toISOString();
+    const evento = db.prepare(`
+        SELECT * FROM eventos_contexto WHERE tipo = 'ATRIBUICAO_OPERADOR' AND status = 'VALIDO'
+          AND grupo_id = ? AND remetente_id = ? AND valido_desde <= ? AND valido_desde >= ?
+        ORDER BY valido_desde DESC, id DESC LIMIT 1`).get(String(grupoId), String(remetenteId), ate, desde);
+    const dados = evento ? lerJson(evento.dados, {}) : null;
+    if (!dados?.pessoa_id) return null; // nenhuma, ou a ultima foi "fim"
+    return { pessoa_id: dados.pessoa_id, por: evento.autor_pessoa_id, desde: evento.valido_desde, evento_id: evento.id, dias: dados.dias || null };
+}
+
+/** Quem e o dono da nota desta mensagem: a pessoa atribuida, se houver; senao quem mandou. */
+function identificacaoDaMensagem(db, cad, mensagem) {
+    const atribuicao = lerJson(mensagem?.interpretacao, {})?.atribuicao;
+    const pessoa = atribuicao?.pessoa_id ? (cad.pessoas || []).find((item) => item.id === atribuicao.pessoa_id) : null;
+    if (pessoa) return { status: "IDENTIFICADA", pessoa, origem: "atribuida_por_mensagem", atribuicao };
+    return identificar(db, cad, mensagem?.remetente_id, mensagem?.remetente_nome);
+}
+
+/**
+ * Contexto da pessoa atribuida: o do grupo dela (projeto atual, orientacoes da
+ * gerencia), pela ultima mensagem dela. Sem mensagens dela: null.
+ */
+function contextoDaPessoa(db, cad, pessoaId, momento) {
+    const ultima = db.prepare(`SELECT grupo_id, remetente_id FROM mensagens WHERE pessoa_id = ? AND grupo_id <> 'manual'
+        AND json_extract(COALESCE(interpretacao, '{}'), '$.atribuicao.pessoa_id') IS NULL ORDER BY enviada_em DESC LIMIT 1`).get(String(pessoaId));
+    return ultima ? contextoPara(db, cad, { grupoId: ultima.grupo_id, remetenteId: ultima.remetente_id, momento }) : null;
+}
+
 function registrarMensagem(db, cad, msg) {
     const existente = db.prepare("SELECT * FROM mensagens WHERE grupo_id = ? AND mensagem_id = ?")
         .get(String(msg.grupoId), String(msg.mensagemId));
@@ -53,17 +91,24 @@ function registrarMensagem(db, cad, msg) {
         const lote = db.prepare("SELECT id FROM lotes WHERE mensagem_ref = ?").get(existente.id);
         return {
             mensagemRef: existente.id, interpretacao: lerJson(existente.interpretacao, {}),
-            pessoa: identificar(db, cad, existente.remetente_id, existente.remetente_nome),
+            pessoa: identificacaoDaMensagem(db, cad, existente),
             loteId: lote?.id || null, nova: false,
         };
     }
 
-    const identificacao = identificar(db, cad, msg.remetenteId, msg.remetenteNome);
+    const quemMandou = identificar(db, cad, msg.remetenteId, msg.remetenteNome);
+    // Foto mandada depois de "notas a seguir sao do Everson": a nota e do Everson.
+    const atribuicao = msg.temMidia ? atribuicaoVigente(db, { grupoId: msg.grupoId, remetenteId: msg.remetenteId, momento: msg.enviadaEm || Date.now() }) : null;
+    const pessoaAtribuida = atribuicao ? (cad.pessoas || []).find((item) => item.id === atribuicao.pessoa_id) : null;
+    const identificacao = pessoaAtribuida
+        ? { status: "IDENTIFICADA", pessoa: pessoaAtribuida, origem: "atribuida_por_mensagem", atribuicao, enviada_por: quemMandou.pessoa?.id || null }
+        : quemMandou;
     const enviadaEm = new Date(msg.enviadaEm || Date.now()).toISOString();
     const interpretacao = interpretar(cad, {
         texto: msg.texto, temMidia: Boolean(msg.temMidia),
-        pessoa: identificacao.pessoa, nomeRemetente: msg.remetenteNome, referencia: enviadaEm,
+        pessoa: pessoaAtribuida ? quemMandou.pessoa : identificacao.pessoa, nomeRemetente: msg.remetenteNome, referencia: enviadaEm,
     });
+    if (pessoaAtribuida) interpretacao.atribuicao = { ...atribuicao, enviada_por: quemMandou.pessoa?.id || null };
 
     return transacao(db, () => {
         const { lastInsertRowid: mensagemRef } = db.prepare(`
@@ -79,7 +124,7 @@ function registrarMensagem(db, cad, msg) {
             INSERT INTO eventos_contexto (tipo, grupo_id, remetente_id, autor_pessoa_id, projeto_texto, projeto_chave,
                 cartao, valido_desde, mensagem_ref, status, dados, criado_em)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-            tipo, String(msg.grupoId), String(msg.remetenteId), identificacao.pessoa?.id || null,
+            tipo, String(msg.grupoId), String(msg.remetenteId), quemMandou.pessoa?.id || null,
             extra.projetoTexto || null, extra.projetoChave || null, extra.cartao || null, enviadaEm,
             Number(mensagemRef), extra.status || "VALIDO", json(extra.dados || null), agora());
 
@@ -106,6 +151,12 @@ function registrarMensagem(db, cad, msg) {
                 // Instrucao de cartao de quem nao tem autoridade fica registrada, mas nao vale.
                 status: interpretacao.autorizada ? "VALIDO" : "SEM_AUTORIDADE",
                 dados: { resolucao_projeto: projeto.resolucao.status },
+            });
+        } else if (interpretacao.intencao === INTENCOES.ATRIBUICAO_OPERADOR) {
+            // Quem nao pode atribuir fica registrado, mas nao vale.
+            evento("ATRIBUICAO_OPERADOR", {
+                status: interpretacao.autorizada ? "VALIDO" : "SEM_AUTORIDADE",
+                dados: { pessoa_id: dados.atribuicao?.pessoa_id || null, encerrar: Boolean(dados.atribuicao?.encerrar), dias: dados.atribuicao?.dias || null },
             });
         } else if (interpretacao.intencao === INTENCOES.ORIENTACAO_GERENCIA) {
             // Vale para o GRUPO (o grupo e do operador), nao so para quem escreveu.
@@ -190,7 +241,9 @@ function vincularRemetente(db, whatsappId, pessoaId, origem = "confirmacao_human
     db.prepare(`INSERT INTO remetentes_vinculados (whatsapp_id, pessoa_id, origem, vinculado_em) VALUES (?, ?, ?, ?)
         ON CONFLICT(whatsapp_id) DO UPDATE SET pessoa_id = excluded.pessoa_id, origem = excluded.origem, vinculado_em = excluded.vinculado_em`)
         .run(String(whatsappId), String(pessoaId), origem, agora());
-    db.prepare("UPDATE mensagens SET pessoa_id = ? WHERE remetente_id = ?").run(String(pessoaId), String(whatsappId));
+    // Notas atribuidas a outra pessoa ("notas a seguir sao do Everson") continuam dela.
+    db.prepare(`UPDATE mensagens SET pessoa_id = ? WHERE remetente_id = ?
+        AND json_extract(COALESCE(interpretacao, '{}'), '$.atribuicao.pessoa_id') IS NULL`).run(String(pessoaId), String(whatsappId));
 }
 
-module.exports = { registrarMensagem, contextoPara, politicaCartao, vincularRemetente, chaveProjeto, identificar };
+module.exports = { registrarMensagem, contextoPara, politicaCartao, vincularRemetente, chaveProjeto, identificar, identificacaoDaMensagem, atribuicaoVigente, contextoDaPessoa, HORAS_ATRIBUICAO };

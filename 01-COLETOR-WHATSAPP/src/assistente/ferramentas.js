@@ -232,7 +232,48 @@ function corrigirDespesaConfirmado(ctx, { id, alteracoes } = {}) {
     const cadastrosMod = require("../central/cadastros");
     const lista = (Array.isArray(alteracoes) ? alteracoes : []).map((a) => ({ campo: a.campo, valor: a.valor, tipo_erro: a.tipo_erro || "CLASSIFICACAO", observacao: a.observacao }));
     if (!lista.length) throw new Error("Informe ao menos uma alteração (campo e valor).");
-    return revisao.corrigir(ctx.db, cadastrosMod.carregar(), Number(id), lista, ctx.pessoa || "assistente");
+    const autor = ctx.pessoa || "assistente";
+    const despesa = ctx.db.prepare("SELECT estado FROM despesas WHERE id = ?").get(Number(id));
+    // Nota ja aprovada (pedido do Yan, 23/11/2026): corrige e continua aprovada, igual ao
+    // botao "Editar" de Prontas para enviar. Ja lancada no Conta Azul oficial: nao mexe,
+    // porque la nao mudaria junto.
+    if (despesa?.estado === "APROVADO") {
+        if (require("../central/envio-central").criarEnvioCentral().lancadaNaOficial(ctx.db, Number(id))) {
+            throw new Error(`A nota #${id} já foi lançada no Conta Azul OFICIAL: corrigir aqui não muda nada lá. Corrija direto no Conta Azul.`);
+        }
+        revisao.corrigirAprovada(ctx.db, cadastrosMod.carregar(), Number(id), lista, autor);
+        const depois = revisao.detalhar(ctx.db, Number(id));
+        return { id: Number(id), estado: "APROVADO", continua_aprovada: true,
+            alterado: Object.fromEntries(lista.map((a) => [a.campo, depois?.valores?.[a.campo] ?? a.valor])) };
+    }
+    return revisao.corrigir(ctx.db, cadastrosMod.carregar(), Number(id), lista, autor);
+}
+
+/**
+ * Move notas para o Treino IA (fora da esteira e do envio, continuam servindo de
+ * exemplo) ou de volta para a esteira. Igual ao botao da Central, com a mesma trava:
+ * nota ja lancada no Conta Azul oficial nao vai (la ela continuaria existindo).
+ */
+function moverParaTreinoConfirmado(ctx, { id, ids, voltar = false } = {}) {
+    const revisao = require("../central/revisao");
+    const lista = [...new Set((Array.isArray(ids) && ids.length ? ids : [id]).map(Number).filter((n) => n > 0))];
+    if (!lista.length) throw new Error("Informe a nota (#id).");
+    const envio = require("../central/envio-central").criarEnvioCentral();
+    const movidas = []; const falhas = [];
+    for (const n of lista) {
+        try {
+            if (!voltar && envio.lancadaNaOficial(ctx.db, n)) throw new Error("já foi lançada no Conta Azul OFICIAL; mover para o Treino IA não apaga o lançamento de lá. Exclua lá primeiro, se for o caso.");
+            revisao.moverParaTreino(ctx.db, n, !voltar, ctx.pessoa || "assistente");
+            movidas.push(n);
+        } catch (erro) { falhas.push({ id: n, erro: erro.message }); }
+    }
+    if (!movidas.length) throw new Error(falhas.map((f) => `#${f.id}: ${f.erro}`).join(" "));
+    return { [voltar ? "voltaram_para_esteira" : "movidas_para_treino"]: movidas, falhas };
+}
+
+function resumoTreino({ id, ids, voltar = false } = {}) {
+    const lista = Array.isArray(ids) && ids.length ? ids : [id];
+    return `${voltar ? "Voltar para a esteira" : "Mover para o Treino IA"}: ${lista.map((n) => `#${n}`).join(", ")}`;
 }
 
 function resumoCorrecao({ id, alteracoes = [] } = {}) {
@@ -472,7 +513,7 @@ const FERRAMENTAS = [
         descricao: "SÓ quando a pessoa pedir: retreina a IA com as notas aprovadas e a planilha do Conta Azul, mede a maturidade e refaz as prévias em revisão. Vira um botão Confirmar.",
         esquema: { type: "object", properties: {} } },
     { nome: "corrigir_despesa", grava: true, executar: corrigirDespesaConfirmado, resumir: resumoCorrecao,
-        descricao: "Corrige um ou mais campos de UMA nota especifica (ex.: 'o centro da nota #482 é o OAE ETEL PR', 'troca o cartão da #510 para C6'). Use quando a pessoa apontar o erro de uma nota já identificada (por #id, ou ache com buscar_despesas antes). Campos editáveis: centro_custo, pagamento, categoria, tipo, fornecedor, valor, data_competencia, descricao, pessoas. tipo_erro: LEITURA (a IA leu errado da foto) ou CLASSIFICACAO (a IA interpretou errado); padrão CLASSIFICACAO. Vira um botão Confirmar.",
+        descricao: "Corrige um ou mais campos de UMA nota especifica (ex.: 'o centro da nota #482 é o OAE ETEL PR', 'troca o cartão da #510 para C6'). Use quando a pessoa apontar o erro de uma nota já identificada (por #id, ou ache com buscar_despesas antes). Campos editáveis: centro_custo, pagamento, categoria, tipo, fornecedor, valor, data_competencia, descricao, pessoas. tipo_erro: LEITURA (a IA leu errado da foto) ou CLASSIFICACAO (a IA interpretou errado); padrão CLASSIFICACAO. Funciona também em nota já APROVADA (ela continua aprovada), menos as já lançadas no Conta Azul oficial. Vira um botão Confirmar.",
         esquema: { type: "object", properties: { id: { type: "integer" }, alteracoes: { type: "array", items: { type: "object",
             properties: { campo: { type: "string" }, valor: {}, tipo_erro: { type: "string", enum: ["LEITURA", "CLASSIFICACAO", "NAO_INFORMADO", "OUTRO"] }, observacao: { type: "string" } },
             required: ["campo", "valor"] } } }, required: ["id", "alteracoes"] } },
@@ -484,6 +525,9 @@ const FERRAMENTAS = [
         resumir: (p) => `Ensinar a IA a reconhecer "${p.apelido}" como o centro/projeto "${p.projeto}"`,
         descricao: "Quando um operador escreve o centro de custo de um jeito que a IA não reconhece (ex.: cabeçalho 'Centro de Custo: OAE ETEL PR' não bate com o nome oficial do projeto), adiciona esse texto como apelido do projeto já cadastrado, para passar a reconhecer sozinha da próxima vez. Use cadastros(tipo:'centros') antes para achar o nome oficial certo. Depois de confirmar, rode reclassificar_filtrado (por operador ou centro) para já corrigir as notas que estão em revisão. Vira um botão Confirmar.",
         esquema: { type: "object", properties: { projeto: { type: "string", description: "nome oficial do projeto/centro já cadastrado" }, apelido: { type: "string", description: "o texto exato que o operador usa" } }, required: ["projeto", "apelido"] } },
+    { nome: "mover_para_treino", grava: true, executar: moverParaTreinoConfirmado, resumir: resumoTreino,
+        descricao: "Faz o mesmo que o botão 'Mover para o Treino IA' da Central: tira uma ou VÁRIAS notas da esteira e do envio ao Conta Azul, e elas continuam servindo de exemplo para a IA. Com voltar=true, devolve à esteira. Várias notas: mande todas em `ids`. Não move nota já lançada no Conta Azul oficial.",
+        esquema: { type: "object", properties: { id: { type: "integer" }, ids: { type: "array", items: { type: "integer" } }, voltar: { type: "boolean" } } } },
     { nome: "definir_pasta_drive", grava: true, executar: definirPastaDriveConfirmado, resumir: resumoPastaDrive,
         descricao: "Muda SÓ a pasta do Drive onde a foto de uma ou VÁRIAS notas é arquivada (ex.: 'arquiva a foto da #458 na pasta do Almir'). Várias notas: mande TODAS em `ids` numa chamada só (um Confirmar para todas). Não muda o operador/dono da despesa para o resto do sistema (relatórios, Conta Azul) — é só o lugar onde a cópia da foto fica guardada; a data continua a da nota. operador vazio/null volta a usar o operador real da despesa. Vira um botão Confirmar.",
         esquema: { type: "object", properties: { id: { type: "integer", description: "uma nota" }, ids: { type: "array", items: { type: "integer" }, description: "várias notas de uma vez (use no lugar de id)" }, operador: { type: "string", description: "nome da pasta/pessoa no Drive; vazio para voltar ao operador real" } } } },

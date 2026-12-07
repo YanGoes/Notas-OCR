@@ -1,23 +1,23 @@
 {
   "_leia_me": "Gerado por ferramentas/importar-catalogo-conta-azul.js a partir da exportação do Conta Azul. Não edite à mão: exporte de novo e rode a ferramenta.",
-  "gerado_em": "2026-11-09T01:01:20.836Z",
+  "gerado_em": "2026-11-23T18:01:45.755Z",
   "fonte": "visao_contas_a_pagar (3).xlsx",
   "lancamentos": 14073,
   "centros": [
     {
       "nome": "DESPESAS ADMINISTRATIVAS",
       "usos": 4922,
-      "ultimo_uso": "2026-11-09"
+      "ultimo_uso": "2026-11-23"
     },
     {
       "nome": "53.655.381/0001-03",
       "usos": 643,
-      "ultimo_uso": "2026-11-07"
+      "ultimo_uso": "2026-11-18"
     },
     {
       "nome": "INVESTIMENTO",
       "usos": 594,
-      "ultimo_uso": "2026-11-03"
+      "ultimo_uso": "2026-11-20"
     },
     {
       "nome": "DYNATEST INVT. NORDESTE",
@@ -142,7 +142,7 @@
     {
       "nome": "Despesas Variáveis",
       "usos": 113,
-      "ultimo_uso": "2026-10-10"
+      "ultimo_uso": "2026-11-10"
     },
     {
       "nome": "HOUER FWD BR116/324BA",
@@ -404,7 +404,7 @@
     {
       "nome": "Seguro de Vida",
       "usos": 362,
-      "ultimo_uso": "2026-10-11"
+      "ultimo_uso": "2026-11-11"
     },
     {
       "nome": "MATERIAL DE CAMPO",
@@ -414,17 +414,17 @@
     {
       "nome": "Empréstimos de Bancos",
       "usos": 279,
-      "ultimo_uso": "2026-10-11"
+      "ultimo_uso": "2026-11-11"
     },
     {
       "nome": "Pedágios",
       "usos": 262,
-      "ultimo_uso": "2026-10-10"
+      "ultimo_uso": "2026-11-10"
     },
     {
       "nome": "Honorários Contábeis",
       "usos": 249,
-      "ultimo_uso": "2026-10-30"
+      "ultimo_uso": "2026-11-10"
     },
     {
       "nome": "GOL - RLQ4C16",
@@ -459,7 +459,7 @@
     {
       "nome": "Telefonia e Internet",
       "usos": 192,
-      "ultimo_uso": "2026-11-09"
+      "ultimo_uso": "2026-11-15"
     },
     {
       "nome": "Café da Manhã",
@@ -469,7 +469,7 @@
     {
       "nome": "Veículos",
       "usos": 168,
-      "ultimo_uso": "2026-11-03"
+      "ultimo_uso": "2026-11-10"
     },
     {
       "nome": "S10 - REP7B39",
@@ -494,7 +494,7 @@
     {
       "nome": "Empréstimos de Outras Instituições",
       "usos": 123,
-      "ultimo_uso": "2026-10-26"
+      "ultimo_uso": "2026-11-19"
     },
     {
       "nome": "Combustivel Outros",
@@ -504,7 +504,7 @@
     {
       "nome": "FGTS",
       "usos": 122,
-      "ultimo_uso": "2026-10-18"
+      "ultimo_uso": "2026-11-18"
     },
     {
       "nome": "Plano de Saúde Sócios",
@@ -524,7 +524,7 @@
     {
       "nome": "CONSÓRCIO",
       "usos": 104,
-      "ultimo_uso": "2026-10-20"
+      "ultimo_uso": "2026-11-20"
     },
     {
       "nome": "MANUTENÇÃO FIAT SCUDO SGR4B54",
@@ -574,7 +574,7 @@
     {
       "nome": "Software / Licença de Uso",
       "usos": 72,
-      "ultimo_uso": "2026-10-22"
+      "ultimo_uso": "2026-11-22"
     },
     {
       "nome": "Combustivel REP-7B39",
@@ -629,7 +629,7 @@
     {
       "nome": "Energia Elétrica",
       "usos": 48,
-      "ultimo_uso": "2026-10-23"
+      "ultimo_uso": "2026-11-23"
     },
     {
       "nome": "Tarifas Bancárias",
@@ -639,7 +639,7 @@
     {
       "nome": "Aluguel",
       "usos": 43,
-      "ultimo_uso": "2026-11-07"
+      "ultimo_uso": "2026-11-10"
     },
     {
       "nome": "Viagens e Representações",
@@ -669,7 +669,7 @@
     {
       "nome": "Tarifas",
       "usos": 39,
-      "ultimo_uso": "2026-10-28"
+      "ultimo_uso": "2026-11-22"
     },
     {
       "nome": "MANUTENÇÃO ETIOS JKM0196",
@@ -754,7 +754,7 @@
     {
       "nome": "Água e Saneamento",
       "usos": 23,
-      "ultimo_uso": "2026-10-20"
+      "ultimo_uso": "2026-11-20"
     },
     {
       "nome": "Cursos e Treinamentos",
@@ -819,7 +819,7 @@
     {
       "nome": "Terrenos",
       "usos": 16,
-      "ultimo_uso": "2026-10-20"
+      "ultimo_uso": "2026-11-20"
     },
     {
       "nome": "Vale-Transporte",
@@ -849,7 +849,7 @@
     {
       "nome": "Plataforma - Assinatura Eletrônica",
       "usos": 14,
-      "ultimo_uso": "2026-10-14"
+      "ultimo_uso": "2026-11-14"
     },
     {
       "nome": "Reembolso + Comissão/Manutenção",
@@ -859,7 +859,7 @@
     {
       "nome": "SEGURO",
       "usos": 14,
-      "ultimo_uso": "2026-10-15"
+      "ultimo_uso": "2026-11-15"
     },
     {
       "nome": "SEGURO CONTA",
@@ -1331,7 +1331,7 @@
     {
       "nome": "QUASAR SOLUÇÕES EM TRANSPORTES",
       "usos": 11,
-      "ultimo_uso": "2026-10-08"
+      "ultimo_uso": "2026-11-22"
     },
     {
       "nome": "POSTO GARANTIA",

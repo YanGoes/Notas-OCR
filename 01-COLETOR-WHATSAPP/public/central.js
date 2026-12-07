@@ -900,16 +900,16 @@ function tipoPeloFornecedor(fornecedor, tipoAtual, horaNota) {
     return null;
 }
 
-// Refeicoes cuja descricao segue o padrao "JANTAR - 3 PESSOAS".
-const TIPOS_DESCRICAO_REFEICAO = ["ALMOCO", "JANTAR", "CAFE_DA_MANHA"];
-
 /**
- * Ao escolher o tipo na revisao, ja preenche (sem precisar salvar):
- *  - categoria: a do tipo (Almoço -> "Refeição - Almoço"), se a categoria nao
- *    foi mexida a mao nesta edicao;
- *  - descricao: "ALMOÇO - " / "JANTAR - 3 PESSOAS" / "CAFÉ DA MANHÃ - ", se a
- *    descricao esta vazia ou ainda e o padrao de outra refeicao (nunca apaga o
- *    que foi escrito a mao). Mudar "Pessoas" depois atualiza o numero.
+ * Campos ligados SEMPRE (pedido do Yan, 19/11/2026), sem precisar salvar e mesmo
+ * depois de mexer a mao (digitar, Ctrl+Z):
+ *  - Tipo -> Categoria do tipo e Descricao do modelo:
+ *      refeicao/hospedagem: "ALMOÇO - 3 PESSOAS" (o numero vem de Pessoas);
+ *      abastecimento: "24,448L od 179.963 - RBT2E25" (Litros, Hodometro, Placa);
+ *      outros tipos: o nome do tipo ("PEDÁGIO"), se a descricao era de um modelo.
+ *  - Pessoas -> numero da descricao de refeicao.
+ *  - Litros, Hodometro, Placa -> descricao de abastecimento.
+ * O que vem depois do modelo (ex.: "- (PIX MURILLO)") continua no fim.
  */
 function preencherPeloTipo(campos, detalhe) {
     const entrada = (chave) => campos.querySelector(`#c-${chave}`);
@@ -917,27 +917,72 @@ function preencherPeloTipo(campos, detalhe) {
     const categoria = entrada("categoria");
     const descricao = entrada("descricao");
     const pessoas = entrada("pessoas");
+    const litros = entrada("litros");
+    const odometro = entrada("odometro");
+    const placa = entrada("placa");
     if (!tipo || tipo.disabled) return;
-    const infoTipo = (codigo) => estado.opcoes?.tipos?.find((t) => t.codigo === codigo) || null;
-    const rotulosRefeicao = TIPOS_DESCRICAO_REFEICAO.map((codigo) => infoTipo(codigo)?.rotulo).filter(Boolean);
-    let categoriaMexida = false;
-    let descricaoMexida = false;
-    categoria?.addEventListener("input", (e) => { if (e.isTrusted) categoriaMexida = true; });
-    descricao?.addEventListener("input", (e) => { if (e.isTrusted) descricaoMexida = true; });
-    // Descricao que ainda e o padrao de refeicao ("JANTAR - " ou "JANTAR - 3 PESSOAS"), ou vazia.
-    const descricaoDePadrao = () => {
-        const texto = String(descricao?.value || "").trim().toUpperCase();
-        return !texto || rotulosRefeicao.some((rotulo) => new RegExp(`^${rotulo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*-\\s*(\\d+(\\s+PESSOAS?)?)?$`).test(texto));
+    const tipos = estado.opcoes?.tipos || [];
+    const infoTipo = (codigo) => tipos.find((t) => t.codigo === codigo) || null;
+    const comModeloDePessoas = (info) => Boolean(info && (info.refeicao || info.codigo === "HOSPEDAGEM"));
+    const escapar = (texto) => texto.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // Inicio de descricao de modelo: "ALMOÇO - 3 PESSOAS", "24,4L od 1.234 - ABC1D23", "GERADOR - 9,7L", "PEDÁGIO".
+    const rotulosPessoas = tipos.filter(comModeloDePessoas).map((t) => escapar(t.rotulo));
+    const RE_PESSOAS = rotulosPessoas.length ? new RegExp(`^\\s*(?:${rotulosPessoas.join("|")})\\s*-\\s*(?:\\d+(?:\\s+PESSOAS?)?)?`, "i") : null;
+    const RE_ABASTECIMENTO = /^\s*[\d.,]+\s*L\s+od(?:\s+[\d.,]+)?\s*-\s*[A-Z0-9]{7}/i;
+    const RE_GERADOR = /^\s*GERADOR\s*-\s*[\d.,]+\s*L/i;
+    const RE_ROTULO = tipos.length ? new RegExp(`^\\s*(?:${tipos.map((t) => escapar(t.rotulo)).join("|")})\\s*$`, "i") : null;
+    /** [inicio de modelo encontrado, resto] — ou null se a descricao e texto livre. */
+    const separarModelo = (texto) => {
+        for (const re of [RE_PESSOAS, RE_ABASTECIMENTO, RE_GERADOR, RE_ROTULO]) {
+            const achado = re && texto.match(re);
+            if (achado) return [achado[0], texto.slice(achado[0].length)];
+        }
+        return texto.trim() ? null : ["", ""];
     };
-    // trocouTipo: escolher Almoço/Jantar/Café da manhã reescreve a descricao mesmo que
-    // ela viesse de outro modelo (ex.: bebida) — so nao mexe se voce digitou nela agora.
-    const montarDescricao = (trocouTipo = false) => {
-        const info = infoTipo(valorDoControle(tipo));
-        if (!descricao || descricaoMexida || !info || !TIPOS_DESCRICAO_REFEICAO.includes(info.codigo)) return;
-        if (!trocouTipo && !descricaoDePadrao()) return;
-        const n = Number(String(pessoas?.value ?? detalhe.valores.pessoas ?? "").replace(/\D/g, ""));
-        const novo = n > 0 ? `${info.rotulo} - ${n} ${n === 1 ? "PESSOA" : "PESSOAS"}` : `${info.rotulo} - `;
-        if (descricao.value === novo) return;
+    const numero = (controle) => Number(String(controle ? valorDoControle(controle) ?? "" : "").replace(/\D/g, ""));
+    const litrosDe = (texto) => {
+        const t = String(texto || "").trim();
+        if (!t) return null;
+        const n = Number(t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : t);
+        return n > 0 ? n : null;
+    };
+    /** Descricao do modelo do tipo atual (null = este tipo nao tem modelo com os dados de agora). */
+    const modeloDoTipo = (info, atual) => {
+        if (!info) return null;
+        if (comModeloDePessoas(info)) {
+            const n = numero(pessoas) || Number(detalhe.valores?.pessoas) || 0;
+            return n > 0 ? `${info.rotulo} - ${n} ${n === 1 ? "PESSOA" : "PESSOAS"}` : `${info.rotulo} - `;
+        }
+        if (info.codigo === "ABASTECIMENTO") {
+            const l = litrosDe(litros ? valorDoControle(litros) : null);
+            if (!l) return null;
+            const litrosTexto = `${String(l).replace(".", ",")}L`;
+            if (RE_GERADOR.test(atual)) return `GERADOR - ${litrosTexto}`;
+            const pl = String(placa ? valorDoControle(placa) || "" : "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+            if (pl.length !== 7) return null;
+            const od = numero(odometro);
+            return `${litrosTexto} ${od > 0 ? `od ${String(od).replace(/\B(?=(\d{3})+(?!\d))/g, ".")}` : "od"} - ${pl}`;
+        }
+        return info.rotulo;
+    };
+    // Descricao que o programa montou sozinho (itens da nota, modelo de agua/material...) e
+    // ninguem mexeu: ao trocar o Tipo ela da lugar ao modelo do tipo novo (pedido do Yan,
+    // 23/11/2026: "BIFE ACEBOLADO..." ficava mesmo depois de escolher ALMOÇO).
+    // Texto do operador (mensagem/legenda) ou digitado na revisao continua intocado.
+    const descricaoCarregada = String(descricao?.value || "").trim();
+    const descricaoAutomatica = /^(itens_da_nota|template_)/.test(String(detalhe.campos?.descricao?.origem || ""));
+    let tipoTrocado = false;
+    const atualizarDescricao = () => {
+        if (!descricao) return;
+        const atual = String(descricao.value || "");
+        let partes = separarModelo(atual);
+        if (!partes && tipoTrocado && descricaoAutomatica && atual.trim() === descricaoCarregada) partes = ["", ""];
+        if (!partes) return; // texto livre (nao e de modelo): fica como esta
+        const modelo = modeloDoTipo(infoTipo(valorDoControle(tipo)), atual);
+        if (modelo === null) return;
+        const resto = partes[1].trim();
+        const novo = resto ? `${modelo.trimEnd()} ${resto}` : modelo;
+        if (novo === atual) return;
         descricao.value = novo;
         descricao.dispatchEvent(new Event("input"));
         descricao.dispatchEvent(new Event("change"));
@@ -945,12 +990,14 @@ function preencherPeloTipo(campos, detalhe) {
     tipo.addEventListener("change", () => {
         const info = infoTipo(valorDoControle(tipo));
         if (!info) return;
-        if (categoria && !categoriaMexida && info.categoria && valorDoControle(categoria) !== info.categoria) {
-            if (typeof categoria.definir === "function") categoria.definir(info.categoria);
-        }
-        montarDescricao(true);
+        tipoTrocado = true;
+        if (categoria && info.categoria && valorDoControle(categoria) !== info.categoria && typeof categoria.definir === "function") categoria.definir(info.categoria);
+        atualizarDescricao();
     });
-    pessoas?.addEventListener("input", () => montarDescricao());
+    for (const campo of [pessoas, litros, odometro, placa]) {
+        campo?.addEventListener("input", atualizarDescricao);
+        campo?.addEventListener("change", atualizarDescricao);
+    }
 }
 
 /** A previa acompanha a revisao: tipo mostra/esconde campos; fornecedor escolhido muda o tipo. */
@@ -1183,6 +1230,11 @@ function desenharDetalhe() {
             acoes.append(botaoTreinoIa(detalhe));
         }
     }
+    if (detalhe.estado !== "DESCARTADO") {
+        acoes.append(el("button", { type: "button", class: "secondary",
+            title: "Cria uma cópia desta nota (mesma foto e dados) em \"Para revisar\". Ex.: comprovante com 2 pedágios iguais. Depois é só conferir o valor da cópia.",
+            onclick: () => executar(() => duplicarNota()) }, "⧉ Duplicar nota"));
+    }
     if (detalhe.estado !== "DESCARTADO" && !lancadaNaOficial(detalhe)) {
         const motivo = el("input", { placeholder: "Motivo do descarte (ex.: não é despesa)", maxlength: 200 });
         acoes.append(el("div", { class: "descarte" }, motivo,
@@ -1267,6 +1319,7 @@ function desenharDetalhe() {
         el("div", { class: "corpo" },
             blocoFoto(detalhe),
             el("div", {},
+                blocoDono(detalhe),
                 blocoLista("Pendências", detalhe.pendencias, "pend"),
                 blocoLista("Avisos", detalhe.avisos, "avi"),
                 irmas, duplicada,
@@ -1277,6 +1330,52 @@ function desenharDetalhe() {
                 blocoMensagem(detalhe),
                 blocoLeitura(detalhe),
                 historico)));
+}
+
+/**
+ * De quem e a nota. "Nao identificado": caixa em destaque para escolher a pessoa.
+ * Identificada: linha discreta com "Trocar" (ex.: nota mandada pela pessoa errada).
+ * A nota passa a ser da pessoa em tudo: aba, pasta do Drive, regras dela.
+ */
+function blocoDono(detalhe) {
+    if (detalhe.estado === "DESCARTADO") return null;
+    const lancada = lancadaNaOficial(detalhe);
+    const pessoas = estado.opcoes.pessoas || [];
+    const nomeAtual = pessoas.find((p) => p.id === detalhe.operador)?.nome || null;
+    const semDono = !nomeAtual;
+    const caixa = el("div", { class: `bloco dono${semDono ? " sem-dono" : ""}` });
+    const abrirEscolha = () => {
+        const escolha = el("select", { "aria-label": "Pessoa" }, el("option", { value: "" }, "Quem mandou esta nota?"),
+            pessoas.filter((p) => p.id !== detalhe.operador).map((p) => el("option", { value: p.id }, p.nome)));
+        const todas = detalhe.numero_whatsapp
+            ? el("label", { class: "dono-todas", title: "Vincula o número do WhatsApp a essa pessoa: as outras notas desse número e as próximas fotos dele também vão para ela." },
+                el("input", { type: "checkbox", ...(semDono ? { checked: true } : {}) }), " Todas as notas deste número (e as próximas)")
+            : null;
+        const atribuir = el("button", { type: "button", class: "primary", onclick: () => executar(async () => {
+            if (!escolha.value) throw new Error("Escolha a pessoa.");
+            const nome = escolha.selectedOptions[0].textContent;
+            const r = await api(`/despesas/${detalhe.id}/atribuir`, { pessoa_id: escolha.value, autor: revisor(), todas_do_numero: Boolean(todas?.querySelector("input").checked) });
+            await recarregar();
+            avisar(r.numero_vinculado
+                ? `Número vinculado a ${nome}: esta e as outras notas dele foram para a aba de ${nome} (${r.regeradas} prévia(s) refeita(s)). As próximas já chegam no nome certo.`
+                : `Nota${r.notas > 1 ? `s desta foto (${r.notas})` : ""} atribuída${r.notas > 1 ? "s" : ""} a ${nome}: aba, pasta do Drive e regras de ${nome}.`, "ok");
+        }) }, "Atribuir");
+        caixa.replaceChildren(
+            el("h3", {}, semDono ? "👤 De quem é esta nota?" : `👤 Trocar de quem é (hoje: ${nomeAtual})`),
+            el("p", { class: "origem" }, semDono
+                ? "Chegou como \"Não identificado\". Escolha quem mandou: a nota vai para a aba dela, para a pasta dela no Drive e usa as regras dela."
+                : "A nota (e as outras da mesma foto) vai para a aba da pessoa escolhida, para a pasta dela no Drive e usa as regras dela."),
+            lancada ? el("p", { class: "origem" }, "🔒 Já lançada no Conta Azul oficial: lá nada muda. Aqui muda a aba e a foto passa para a pasta da pessoa no Drive (em até 10 min).") : null,
+            el("div", { class: "dono-linha" }, escolha, atribuir, semDono ? null : el("button", { type: "button", class: "ghost", onclick: () => desenhar() }, "Cancelar")),
+            todas);
+    };
+    const desenhar = () => {
+        if (semDono) { abrirEscolha(); return; }
+        caixa.replaceChildren(el("p", { class: "dono-resumo" }, "👤 De: ", el("b", {}, nomeAtual), " ",
+            el("button", { type: "button", class: "ghost pequeno", title: "Mandou pela pessoa errada? Passa a nota para outra pessoa.", onclick: abrirEscolha }, "Trocar")));
+    };
+    desenhar();
+    return caixa;
 }
 
 // ---------------------------------------------------------------------------
@@ -1373,6 +1472,24 @@ async function aprovarDaLista(ids, filtro, botao) {
             avisar(`${r.aprovadas.length} aprovada(s). ${r.falhas.length} não: ${r.falhas.slice(0, 4).map((f) => `#${f.id} ${f.erro}`).join(" · ")}${r.falhas.length > 4 ? " …" : ""}`);
         } else avisar(`${r.aprovadas.length} nota(s) aprovada(s). Viraram exemplo de treino.`, "ok");
     } finally { if (botao) botao.disabled = false; }
+}
+
+/** Duplica a nota aberta e abre a copia (em "Para revisar"). */
+async function duplicarNota() {
+    const original = estado.selecionada;
+    if (!confirm(`Criar uma cópia da nota #${original} (mesma foto e mesmos dados) em "Para revisar"?`)) return;
+    const autor = revisor();
+    // Correcao ainda nao salva na nota aberta vai junto para a copia.
+    const campos = document.querySelector(".campos");
+    if (estado.detalhe?.editavel && campos) {
+        const alteracoes = alteracoesDe(campos);
+        if (alteracoes.length) await api(`/despesas/${original}/corrigir`, { alteracoes, autor });
+    }
+    const copia = await api(`/despesas/${original}/duplicar`, { autor });
+    if (estado.aba !== "revisar") await trocarAba("revisar");
+    else await recarregar();
+    await selecionar(copia.id);
+    avisar(`Cópia criada: nota #${copia.id} (de #${original}), em "Para revisar". Confira o valor dela.`, "ok");
 }
 
 async function descartar(motivo) {

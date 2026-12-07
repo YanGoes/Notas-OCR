@@ -15,8 +15,10 @@ const baileys = require("@whiskeysockets/baileys");
 const {
     default: makeWASocket,
     useMultiFileAuthState,
+    makeCacheableSignalKeyStore,
     downloadMediaMessage,
     Browsers,
+    WAMessageStubType,
 } = require("@whiskeysockets/baileys");
 
 const RAIZ = path.resolve(__dirname, "..");
@@ -52,6 +54,56 @@ function mensagemAtrasadaParaLer(mensagem) {
     return quando >= retomarDesdeMs && quando <= Date.now() + 60 * 1000;
 }
 const logger = pino({ level: "silent" });
+
+// --- Mensagens que chegam ilegiveis (23/11/2026) -----------------------------
+// Quando a chave de criptografia de quem mandou nao bate, a mensagem chega
+// VAZIA (stub CIPHERTEXT) e o WhatsApp pede ao celular dela que reenvie. Antes
+// isso era descartado em silencio (`if (!pacote.message) return`) e a nota
+// sumia. Agora: o contador de reenvio sobrevive as reconexoes, o programa
+// responde aos pedidos de reenvio (getMessage) e toda ilegivel fica anotada
+// em dados/logs/whatsapp-conexao.log (mensagem_ilegivel / mensagem_recuperada).
+function cacheSimples(ttlMs = 60 * 60 * 1000) {
+    const mapa = new Map();
+    const vivo = (k) => { const e = mapa.get(k); if (!e) return undefined; if (e.ate < Date.now()) { mapa.delete(k); return undefined; } return e; };
+    return {
+        get: (k) => vivo(k)?.v,
+        set: (k, v) => { mapa.set(k, { v, ate: Date.now() + ttlMs }); if (mapa.size > 5000) mapa.delete(mapa.keys().next().value); },
+        del: (k) => { mapa.delete(k); },
+        flushAll: () => mapa.clear(),
+    };
+}
+const contadorReenvio = cacheSimples();
+const mensagensRecentes = new Map(); // id -> conteudo, para atender pedido de reenvio
+const ilegiveisPendentes = new Map(); // id -> { chat, desde }
+function guardarRecente(mensagem) {
+    const id = mensagem?.key?.id;
+    if (!id || !mensagem.message) return;
+    mensagensRecentes.set(id, mensagem.message);
+    if (mensagensRecentes.size > 3000) mensagensRecentes.delete(mensagensRecentes.keys().next().value);
+}
+function anotarLegibilidade(mensagem) {
+    const id = mensagem?.key?.id;
+    if (!id) return;
+    const chat = String(mensagem.key.remoteJid || "");
+    const tipoChat = chat.endsWith("@g.us") ? "grupo" : "privado";
+    if (!mensagem.message && mensagem.messageStubType === WAMessageStubType.CIPHERTEXT) {
+        if (!ilegiveisPendentes.has(id)) {
+            ilegiveisPendentes.set(id, { chat, desde: Date.now() });
+            conexao.registrarLog("mensagem_ilegivel", { chat: tipoChat, monitorado: chatMonitorado(chat), motivo: String(mensagem.messageStubParameters?.[0] || "").slice(0, 80) || null });
+        }
+    } else if (mensagem.message && ilegiveisPendentes.has(id)) {
+        const { desde } = ilegiveisPendentes.get(id);
+        ilegiveisPendentes.delete(id);
+        conexao.registrarLog("mensagem_recuperada", { chat: tipoChat, depois_de_segundos: Math.round((Date.now() - desde) / 1000) });
+    }
+    if (ilegiveisPendentes.size > 2000) ilegiveisPendentes.delete(ilegiveisPendentes.keys().next().value);
+}
+function chatMonitorado(chat) {
+    try {
+        if (chat.endsWith("@g.us")) return gruposPermitidos.has(chat);
+        return contatosPermitidos.size > 0;
+    } catch (_) { return null; }
+}
 const extensoes = {
     "image/jpeg": ".jpg",
     "image/jpg": ".jpg",
@@ -451,9 +503,25 @@ function registrarTextoNaCentral(msg) {
         if (intencao && !["CONVERSA_IRRELEVANTE", "CONFIRMACAO"].includes(intencao)) {
             console.log(`Central: mensagem de ${msg.remetenteNome || msg.remetenteId} entendida como ${intencao}.`);
         }
+        return resultado;
     } catch (erro) {
         console.error("Central: nao consegui registrar a mensagem:", erro?.message || erro);
+        return null;
     }
+}
+
+/** Resposta no WhatsApp para "notas a seguir sao do Everson" / "fim" (null = nao responde). */
+function respostaAtribuicao(resultado) {
+    const interpretacao = resultado?.interpretacao;
+    if (!resultado?.nova || interpretacao?.intencao !== "ATRIBUICAO_OPERADOR") return null;
+    const atribuicao = interpretacao.dados?.atribuicao || {};
+    if (!interpretacao.autorizada) return atribuicao.encerrar ? null : "⚠️ Só gestor ou administrativo pode mandar notas para a conta de outra pessoa. As próximas notas continuam no seu nome.";
+    if (atribuicao.encerrar) return "✅ Pronto: as próximas notas voltam a ficar no seu nome.";
+    const nome = atribuicao.nome || atribuicao.pessoa_id;
+    const dias = atribuicao.dias ? require("./central/interpretador").textoDosDias(atribuicao.dias) : "";
+    return `✅ Entendido: as próximas notas que você mandar aqui vão para *${nome}* (aba de ${nome} na Central).`
+        + (dias ? ` Dias informados: *${dias}* — nota de outro dia também vai para ${nome}, mas fica marcada para conferir.` : "")
+        + " Vale por até 12 h. Quando terminar, mande *fim*.";
 }
 
 iniciarPipeline(
@@ -876,10 +944,12 @@ async function processar(socket, pacote, opcoes = {}) {
         if (!imagem) {
             const texto = extrairTexto(pacote.message);
             if (!texto?.texto) return;
-            registrarTextoNaCentral({
+            const registrado = registrarTextoNaCentral({
                 grupoId: idGrupo, mensagemId: idMensagem, remetenteId: remetente, remetenteNome: nomeRemetente,
                 enviadaEm: new Date(timestampMs).toISOString(), texto: texto.texto, citadoId: texto.citadoId,
             });
+            const resposta = respostaAtribuicao(registrado);
+            if (resposta) socket.sendMessage(idGrupo, { text: resposta }, { quoted: pacote }).catch((erro) => console.error("Nao consegui confirmar a atribuicao:", erro?.message || erro));
             if (ehGrupo && await tratarComandoCentroCusto(socket, idGrupo, texto.texto)) return;
             registrarComentarioSeparado(idGrupo, remetente, idMensagem, timestampMs, texto.texto, texto.citadoId);
             return;
@@ -1009,7 +1079,11 @@ async function iniciar() {
     console.log(`WhatsApp Web versao ${versao ? versao.join(".") : "embutida"} (${origemVersao}).`);
 
     const socket = makeWASocket({
-        auth: state,
+        // Chaves em memoria com gravacao em fila: gravacoes simultaneas nos
+        // arquivos da sessao corrompiam a chave e a mensagem chegava ilegivel.
+        auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
+        msgRetryCounterCache: contadorReenvio,
+        getMessage: async (chave) => mensagensRecentes.get(chave?.id) || undefined,
         logger,
         version: versao,
         // Identificador padrao de navegador. Nomes customizados vinham sendo
@@ -1021,6 +1095,7 @@ async function iniciar() {
     socketAtual = socket;
     socket.ev.on("creds.update", saveCreds);
     socket.ev.on("messages.upsert", async ({ messages, type }) => {
+        for (const mensagem of messages || []) { guardarRecente(mensagem); anotarLegibilidade(mensagem); }
         // "notify" = chegou agora; "append" = entregue ao religar (so as que
         // chegaram enquanto o programa estava parado). Repetidas sao ignoradas
         // adiante (mesmo id de mensagem / mesmo arquivo de foto).
