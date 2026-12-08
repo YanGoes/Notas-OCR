@@ -271,6 +271,96 @@ function moverParaTreinoConfirmado(ctx, { id, ids, voltar = false } = {}) {
     return { [voltar ? "voltaram_para_esteira" : "movidas_para_treino"]: movidas, falhas };
 }
 
+// ---------------------------------------------------------------------------
+// Aprovar, descartar e reabrir notas pelo assistente (pedido do Yan, 08/12/2026).
+// Mesmas regras dos botoes da Central; nota ja lancada no Conta Azul OFICIAL nao
+// e descartada nem reaberta (la ela continuaria existindo). Para esse caso: a
+// pessoa exclui o lancamento na tela do Conta Azul e o assistente usa
+// liberar_lancamento_excluido, que CONFERE la que sumiu antes de soltar a nota.
+// ---------------------------------------------------------------------------
+
+const listaDeIds = ({ id, ids } = {}) => [...new Set((Array.isArray(ids) && ids.length ? ids : [id]).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+const textoIds = (p) => listaDeIds(p).map((n) => `#${n}`).join(", ");
+
+function aprovarConfirmado(ctx, parametros = {}) {
+    const lista = listaDeIds(parametros);
+    if (!lista.length) throw new Error("Informe a nota (#id) ou as notas.");
+    const r = require("../central/revisao").aprovarVarias(ctx.db, lista, ctx.pessoa || "assistente");
+    if (!r.aprovadas.length) throw new Error(r.falhas.map((f) => `#${f.id}: ${f.erro}`).join(" "));
+    return r;
+}
+
+function porNotaSemLancamentoOficial(ctx, parametros, acao, fazer) {
+    const lista = listaDeIds(parametros);
+    if (!lista.length) throw new Error("Informe a nota (#id) ou as notas.");
+    const envio = require("../central/envio-central").criarEnvioCentral();
+    const feitas = []; const falhas = [];
+    for (const n of lista) {
+        try {
+            if (envio.lancadaNaOficial(ctx.db, n)) {
+                throw new Error(`já está lançada no Conta Azul OFICIAL; ${acao} aqui não apaga o lançamento de lá. Exclua o lançamento na tela do Conta Azul e peça "liberar_lancamento_excluido" antes.`);
+            }
+            fazer(n);
+            feitas.push(n);
+        } catch (erro) { falhas.push({ id: n, erro: erro.message }); }
+    }
+    if (!feitas.length) throw new Error(falhas.map((f) => `#${f.id}: ${f.erro}`).join(" "));
+    return { feitas, falhas };
+}
+
+function descartarConfirmado(ctx, parametros = {}) {
+    const motivo = String(parametros.motivo || "").trim();
+    if (!motivo) throw new Error("Informe o motivo do descarte (ex.: duplicada da #668, não é despesa).");
+    const revisao = require("../central/revisao");
+    const r = porNotaSemLancamentoOficial(ctx, parametros, "descartar", (n) => revisao.descartar(ctx.db, n, motivo, ctx.pessoa || "assistente"));
+    return { descartadas: r.feitas, falhas: r.falhas, motivo };
+}
+
+function reabrirConfirmado(ctx, parametros = {}) {
+    const motivo = String(parametros.motivo || "reaberta pelo assistente").trim();
+    const revisao = require("../central/revisao");
+    const r = porNotaSemLancamentoOficial(ctx, parametros, "reabrir", (n) => revisao.reabrir(ctx.db, n, motivo, ctx.pessoa || "assistente"));
+    return { reabertas: r.feitas, falhas: r.falhas };
+}
+
+/**
+ * A pessoa excluiu na tela do Conta Azul o lancamento OFICIAL de uma nota.
+ * Confere na API que ele nao existe mais e so entao marca o envio como
+ * substituido: a nota volta a poder ser descartada, reaberta ou enviada de novo.
+ * Se o lancamento ainda existir la, nao mexe em nada (evita valor em dobro).
+ */
+async function liberarExcluidoConfirmado(ctx, { id } = {}) {
+    const n = Number(id);
+    const envioCentral = require("../central/envio-central").criarEnvioCentral();
+    const empresa = envioCentral.empresaOficial();
+    if (!empresa) throw new Error("A conta oficial não está configurada.");
+    const envio = ctx.db.prepare(`SELECT id, evento_id FROM envios_conta_azul WHERE despesa_id = ? AND empresa_id = ?
+        AND status IN ('ENVIADO', 'ENVIADO_INCOMPLETO', 'INCERTO', 'EM_ANDAMENTO') ORDER BY id DESC LIMIT 1`).get(n, empresa);
+    if (!envio) throw new Error(`A nota #${n} não consta como lançada no Conta Azul oficial; não há nada para liberar.`);
+    if (!envio.evento_id) throw new Error(`O envio da #${n} não guardou o ID do lançamento; confira e corrija pela tela da Central.`);
+    const verificar = typeof ctx.parcelasDoLancamento === "function" ? ctx.parcelasDoLancamento : (evento) => {
+        const contaAzul = require("../conta-azul");
+        return contaAzul.comPerfil("oficial", () => contaAzul.buscarParcelasDoEvento(evento));
+    };
+    let parcelas;
+    try { parcelas = await verificar(envio.evento_id); } catch (erro) {
+        if (!/\b404\b|n[aã]o encontrad|not found/i.test(String(erro.message))) throw new Error(`Não consegui conferir no Conta Azul (${erro.message}). Nada foi mudado.`);
+        parcelas = [];
+    }
+    const existentes = (Array.isArray(parcelas) ? parcelas : parcelas?.itens || []).filter(Boolean);
+    if (existentes.length) {
+        const valor = existentes[0]?.valor_composicao?.valor_bruto ?? existentes[0]?.valor ?? null;
+        throw new Error(`O lançamento da #${n} AINDA EXISTE no Conta Azul oficial${valor ? ` (R$ ${valor})` : ""}. Exclua lá primeiro; nada foi mudado aqui.`);
+    }
+    const { registrarHistorico } = require("../central/orquestrador");
+    const despesa = ctx.db.prepare("SELECT estado FROM despesas WHERE id = ?").get(n);
+    require("../central/banco").transacao(ctx.db, () => {
+        ctx.db.prepare("UPDATE envios_conta_azul SET status = 'SUBSTITUIDO', atualizado_em = ? WHERE id = ?").run(agora(), envio.id);
+        registrarHistorico(ctx.db, n, despesa?.estado, despesa?.estado, `lançamento oficial excluído no Conta Azul (conferido); liberada por ${ctx.pessoa || "assistente"}`);
+    });
+    return { id: n, liberada: true, lancamento_excluido_conferido: envio.evento_id, estado: despesa?.estado };
+}
+
 function resumoTreino({ id, ids, voltar = false } = {}) {
     const lista = Array.isArray(ids) && ids.length ? ids : [id];
     return `${voltar ? "Voltar para a esteira" : "Mover para o Treino IA"}: ${lista.map((n) => `#${n}`).join(", ")}`;
@@ -528,6 +618,18 @@ const FERRAMENTAS = [
     { nome: "mover_para_treino", grava: true, executar: moverParaTreinoConfirmado, resumir: resumoTreino,
         descricao: "Faz o mesmo que o botão 'Mover para o Treino IA' da Central: tira uma ou VÁRIAS notas da esteira e do envio ao Conta Azul, e elas continuam servindo de exemplo para a IA. Com voltar=true, devolve à esteira. Várias notas: mande todas em `ids`. Não move nota já lançada no Conta Azul oficial.",
         esquema: { type: "object", properties: { id: { type: "integer" }, ids: { type: "array", items: { type: "integer" } }, voltar: { type: "boolean" } } } },
+    { nome: "aprovar_despesas", grava: true, executar: aprovarConfirmado, resumir: (p) => `Aprovar: ${textoIds(p)}`,
+        descricao: "SÓ quando a pessoa pedir para aprovar: aprova uma ou VÁRIAS notas em revisão, igual ao botão Aprovar da Central (mesmas conferências: nota com campo obrigatório faltando volta em `falhas` com o motivo). Aprovar NÃO lança no Conta Azul; para lançar use preparar_lancamento. Vira um botão Confirmar.",
+        esquema: { type: "object", properties: { id: { type: "integer" }, ids: { type: "array", items: { type: "integer" } } } } },
+    { nome: "descartar_despesas", grava: true, executar: descartarConfirmado, resumir: (p) => `Descartar ${textoIds(p)} (motivo: ${p.motivo || "?"})`,
+        descricao: "SÓ quando a pessoa pedir para descartar/cancelar: descarta uma ou VÁRIAS notas (duplicada, não é despesa, foto ilegível...), igual ao botão Descartar da Central. Motivo obrigatório. Recusa nota já lançada no Conta Azul OFICIAL: nesse caso a pessoa exclui o lançamento na tela do Conta Azul e você usa liberar_lancamento_excluido antes. Vira um botão Confirmar.",
+        esquema: { type: "object", properties: { id: { type: "integer" }, ids: { type: "array", items: { type: "integer" } }, motivo: { type: "string" } }, required: ["motivo"] } },
+    { nome: "reabrir_despesas", grava: true, executar: reabrirConfirmado, resumir: (p) => `Reabrir (voltar para revisão): ${textoIds(p)}`,
+        descricao: "SÓ quando a pessoa pedir: volta uma ou VÁRIAS notas aprovadas ou descartadas para 'Para revisar', igual ao botão Reabrir da Central. Recusa nota já lançada no Conta Azul OFICIAL (exclua lá e use liberar_lancamento_excluido antes). Vira um botão Confirmar.",
+        esquema: { type: "object", properties: { id: { type: "integer" }, ids: { type: "array", items: { type: "integer" } }, motivo: { type: "string" } } } },
+    { nome: "liberar_lancamento_excluido", grava: true, executar: liberarExcluidoConfirmado, resumir: (p) => `Conferir no Conta Azul oficial que o lançamento da #${p.id} foi excluído e liberar a nota aqui`,
+        descricao: "Quando a pessoa disser que JÁ EXCLUIU na tela do Conta Azul o lançamento oficial de uma nota: confere na API que ele não existe mais e só então libera a nota na Central (para descartar, reabrir, corrigir ou enviar de novo sem duplicar). Se ainda existir lá, não muda nada e avisa. O assistente não exclui lançamentos no Conta Azul (a API não permite): quem exclui é a pessoa, pela tela. Vira um botão Confirmar.",
+        esquema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] } },
     { nome: "definir_pasta_drive", grava: true, executar: definirPastaDriveConfirmado, resumir: resumoPastaDrive,
         descricao: "Muda SÓ a pasta do Drive onde a foto de uma ou VÁRIAS notas é arquivada (ex.: 'arquiva a foto da #458 na pasta do Almir'). Várias notas: mande TODAS em `ids` numa chamada só (um Confirmar para todas). Não muda o operador/dono da despesa para o resto do sistema (relatórios, Conta Azul) — é só o lugar onde a cópia da foto fica guardada; a data continua a da nota. operador vazio/null volta a usar o operador real da despesa. Vira um botão Confirmar.",
         esquema: { type: "object", properties: { id: { type: "integer", description: "uma nota" }, ids: { type: "array", items: { type: "integer" }, description: "várias notas de uma vez (use no lugar de id)" }, operador: { type: "string", description: "nome da pasta/pessoa no Drive; vazio para voltar ao operador real" } } } },
