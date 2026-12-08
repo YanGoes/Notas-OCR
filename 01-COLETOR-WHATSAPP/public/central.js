@@ -988,8 +988,11 @@ function preencherPeloTipo(campos, detalhe) {
         let partes = separarModelo(atual);
         if (!partes && porTipo && ((automatica !== null && atual.trim() === automatica.trim()) || comecaComRotulo(atual, tipoAnterior))) partes = ["", ""];
         if (!partes && tipoTrocado && descricaoAutomatica && atual.trim() === descricaoCarregada) partes = ["", ""];
-        if (!partes) return; // texto livre (nao e de modelo): fica como esta
         const info = infoTipo(valorDoControle(tipo));
+        // Escolheu Hospedagem ou refeicao: a descricao SEMPRE vira o modelo "HOSPEDAGEM - N PESSOAS",
+        // mesmo com texto livre escrito (pedido do Yan, 08/12/2026: so mudava o tipo).
+        if (!partes && porTipo && comModeloDePessoas(info)) partes = ["", ""];
+        if (!partes) return; // texto livre (nao e de modelo): fica como esta
         // Tipo novo sem dados para o modelo completo (ex.: abastecimento sem litros): fica o
         // nome do tipo; o modelo completo entra quando os litros/placa forem preenchidos.
         const modelo = modeloDoTipo(info, atual) ?? (porTipo && info ? info.rotulo : null);
