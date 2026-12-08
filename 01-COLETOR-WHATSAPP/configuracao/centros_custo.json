@@ -606,9 +606,9 @@
     "apelidos": []
   },
   {
-    "nome": "S3 ENG - BR/SP FWD",
+    "nome": "S3 ENG - DER/SP FWD",
     "id": "9f71c744-d957-11f1-9c7e-9353c3a95324",
-    "apelidos": [],
+    "apelidos": ["S3 ENG - BR/SP FWD", "CTVM - SN - S3 ENG - BR/SP FWD"],
     "codigo": "CTVM - SN"
   },
   {

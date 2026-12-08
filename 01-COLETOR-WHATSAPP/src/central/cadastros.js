@@ -299,11 +299,14 @@ function placaMercosul(valor) {
 const formaDeComparar = (valor) => placaSosia(placaMercosul(valor));
 const diferencasDePlaca = (a, b) => [...a].filter((caractere, i) => caractere !== b[i]).length;
 
+// Menor diferenca entre comparar como foi lida e convertida para Mercosul: so a
+// conversao escondia o 8 lido no lugar de B ("REP3839" x REP7B39, #651).
+const distanciaDePlaca = (a, b) => Math.min(diferencasDePlaca(placaSosia(a), placaSosia(b)),
+    diferencasDePlaca(formaDeComparar(a), formaDeComparar(b)));
+
 /** As duas placas sao a mesma, ou diferem em UM caractere so (contando Mercosul e trocas parecidas)? */
 function placasQuaseIguais(a, b) {
-    const x = formaDeComparar(a);
-    const y = formaDeComparar(b);
-    return x.length === 7 && y.length === 7 && diferencasDePlaca(x, y) <= 1;
+    return placaCanonica(a).length === 7 && placaCanonica(b).length === 7 && distanciaDePlaca(a, b) <= 1;
 }
 
 /**
@@ -317,12 +320,14 @@ function placasQuaseIguais(a, b) {
 function veiculoPorUmCaractere(cad, placa) {
     const lida = placaCanonica(placa);
     if (lida.length !== 7) return null;
-    const alvo = formaDeComparar(lida);
-    const perto = (cad.veiculos || []).filter((veiculo) => {
-        const forma = formaDeComparar(veiculo.placa);
-        return forma.length === 7 && diferencasDePlaca(forma, alvo) <= 1;
-    });
-    return perto.length === 1 ? { veiculo: perto[0], lida, diferencas: diferencasDePlaca(formaDeComparar(perto[0].placa), alvo) } : null;
+    // A frota tem prioridade sobre "alugado" (pedido do Yan, 08/12/2026): vale o
+    // veiculo cadastrado mais proximo, com ate 2 caracteres diferentes, se for unico.
+    const candidatos = (cad.veiculos || []).filter((veiculo) => placaCanonica(veiculo.placa).length === 7)
+        .map((veiculo) => ({ veiculo, diferencas: distanciaDePlaca(veiculo.placa, lida) }))
+        .filter((item) => item.diferencas <= 2);
+    const menor = Math.min(...candidatos.map((item) => item.diferencas));
+    const perto = candidatos.filter((item) => item.diferencas === menor);
+    return perto.length === 1 ? { veiculo: perto[0].veiculo, lida, diferencas: menor } : null;
 }
 
 /**

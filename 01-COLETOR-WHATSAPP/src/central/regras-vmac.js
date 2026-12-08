@@ -700,7 +700,7 @@ function montarPrevia({ ocr = null, legenda = {}, contexto = {}, politica = null
             if (umCaractere) {
                 veiculo = umCaractere.veiculo;
                 avisos.push(umCaractere.diferencas
-                    ? `Placa lida como "${umCaractere.lida}" corrigida para ${cadastros.placaCanonica(veiculo.placa)} da frota (só 1 caractere diferente: erro de leitura).`
+                    ? `Placa lida como "${umCaractere.lida}" corrigida para ${cadastros.placaCanonica(veiculo.placa)} da frota (${umCaractere.diferencas} caractere(s) diferente(s): erro de leitura; confira).`
                     : `Placa "${umCaractere.lida}" é a ${cadastros.placaCanonica(veiculo.placa)} da frota (mesma placa, formato antigo/Mercosul).`);
             } else if (pertoDaFrota.length > 1) {
                 pendencias.push(`Placa lida como "${cadastros.placaCanonica(placaLida)}" não está na frota e fica a 1 caractere de ${pertoDaFrota.map((v) => cadastros.placaCanonica(v.placa)).join(" e ")}. Confirme qual é.`);
