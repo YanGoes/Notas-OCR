@@ -50,6 +50,27 @@
         caixa.classList.toggle("erro", erro);
     }
 
+    /** Barra de andamento (ex.: envio ao Conta Azul): "12 de 44", porcentagem, subiram/falharam e a ultima nota. */
+    function progresso(ev) {
+        const caixa = document.getElementById("assStatus");
+        if (!caixa) return;
+        const total = Math.max(1, Number(ev.total) || 1);
+        const feito = Math.min(total, Number(ev.feito) || 0);
+        const pct = Math.round((feito / total) * 100);
+        const titulo = ev.etapa === "lancamento" ? "Subindo para o Conta Azul" : "Andamento";
+        caixa.classList.remove("erro");
+        caixa.replaceChildren(el("div", { class: "ass-progresso" },
+            el("div", { class: "ass-progresso-topo" },
+                el("b", {}, `${titulo}: ${feito} de ${total}`),
+                el("span", {}, `${pct}%`)),
+            el("div", { class: "ass-progresso-barra", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(total), "aria-valuenow": String(feito) },
+                el("i", { style: `width:${pct}%` })),
+            el("div", { class: "ass-progresso-rodape" },
+                el("span", { class: "ok" }, `✔ ${ev.ok || 0} subiram`),
+                ev.falhas ? el("span", { class: "falha" }, `✖ ${ev.falhas} não subiram`) : null,
+                ev.ultima ? el("span", { class: "ultima" }, ev.ultima) : null)));
+    }
+
     /** Markdown simples e seguro: escapa tudo e so entao aplica negrito, codigo, listas e tabelas. */
     function markdown(texto) {
         const escapar = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -320,6 +341,7 @@
                     else if (ev.tipo === "ferramenta") status(descreverFerramenta(ev));
                     else if (ev.tipo === "uso_plano") mostrarUso(ev);
                     else if (ev.tipo === "anexos" || ev.tipo === "acao") status(ev.texto);
+                    else if (ev.tipo === "progresso") progresso(ev);
                     else if (ev.tipo === "inicio") status("");
                     else if (ev.tipo === "final" || ev.tipo === "falha") final = ev;
                 }

@@ -129,7 +129,9 @@ async function executarDireto(db, conversaId, quem, lista, { ctx = {}, emitir = 
         try { emitir({ tipo: "acao", texto: `Fazendo ${i + 1} de ${lista.length}: ${resumo}` }); } catch (_) { /* tela fechada */ }
         try {
             if (!ferramenta) throw new Error(`Ferramenta "${item.ferramenta}" não existe.`);
-            const saida = await ferramentas.executar(item.ferramenta, item.parametros || {}, { ...ctx, db, pessoa: quem, conversaId });
+            // Andamento das acoes demoradas (ex.: envio ao Conta Azul, nota a nota) vira barra na tela.
+            const progresso = (dados) => { try { emitir({ tipo: "progresso", ...dados }); } catch (_) { /* tela fechada */ } };
+            const saida = await ferramentas.executar(item.ferramenta, item.parametros || {}, { ...ctx, db, pessoa: quem, conversaId, progresso });
             db.prepare("UPDATE assistente_propostas SET status = 'EXECUTADA', resultado = ? WHERE id = ?").run(json(saida), propostaId);
             registrarMensagem(db, conversaId, "sistema", `Feito (pedido de ${quem}): ${resumo}.`, { resultado: saida });
             feitas.push({ acao: resumo, ok: true, resultado: saida });

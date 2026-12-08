@@ -448,8 +448,15 @@ function resumoLancamento({ ids = [], conta } = {}) {
 function lancarNoContaAzul(ids, conta, ctx) {
     const contaAzul = require("../conta-azul");
     const envio = require("../central/envio");
-    return contaAzul.comPerfil(conta, () => envio.enviarLote(ctx.db, ids, { api: contaAzul, config: ctx.config, conta, autor: ctx.pessoa || "assistente" }));
+    const contagem = { ok: 0, falhas: 0 };
+    const aoAvancar = typeof ctx.progresso === "function" ? (r, feito, total) => {
+        if (["ENVIADO", "ENVIADO_INCOMPLETO"].includes(r.status)) contagem.ok += 1; else contagem.falhas += 1;
+        ctx.progresso({ etapa: "lancamento", feito, total, ...contagem, ultima: `#${r.despesa_id} ${ROTULO_ENVIO[r.status] || r.status}${r.erro ? `: ${String(r.erro).slice(0, 120)}` : ""}` });
+    } : null;
+    return contaAzul.comPerfil(conta, () => envio.enviarLote(ctx.db, ids, { api: contaAzul, config: ctx.config, conta, autor: ctx.pessoa || "assistente", aoAvancar }));
 }
+
+const ROTULO_ENVIO = { ENVIADO: "subiu", ENVIADO_INCOMPLETO: "subiu (incompleta)", INCERTO: "incerta", NAO_ENVIADO: "não subiu", FALHOU: "falhou" };
 
 /**
  * Executa um lancamento CONFIRMADO por uma pessoa, na conta indicada ("teste"
@@ -468,6 +475,9 @@ async function lancarConfirmado(ctx, { ids = [], conta } = {}) {
     }
     const destino = contaDoLancamento(conta);
     const lancar = typeof ctx.lancar === "function" ? ctx.lancar : lancarNoContaAzul;
+    if (typeof ctx.progresso === "function") {
+        try { ctx.progresso({ etapa: "lancamento", feito: 0, total: lista.length, ok: 0, falhas: 0, ultima: "Preparando: conferindo o robô e os cadastros do Conta Azul…" }); } catch (_) { /* so visual */ }
+    }
     try {
         return await lancar(lista, destino, { ...ctx, config });
     } catch (erro) {
