@@ -203,7 +203,39 @@ function dividirDocumentos(bruto, modelId = "prebuilt-receipt") {
             complementar.principal_indice = principal.indice;
         }
     }
+    // Arquivo de VARIAS paginas (PDF): cada pagina vinha como uma nota (ex.: fatura do
+    // Mercado Livre + DANFE, #745/#746). Sem valores diferentes entre as paginas e a
+    // MESMA compra: fica uma nota so (Yan, 09/12/2026).
+    if (!empilhados && !colunas && documentos.length > 1) {
+        const paginas = new Set(documentos.map(paginaDoDocumento).filter(Boolean));
+        if (paginas.size > 1) juntarPaginasDaMesmaCompra(resultado);
+    }
     return resultado;
+}
+
+const paginaDoDocumento = (documento) => Number(documento?.boundingRegions?.[0]?.pageNumber) || null;
+const CAMPOS_EMPRESTADOS = ["data", "hora", "cnpj", "chave_fiscal", "fornecedor", "placa"];
+
+/**
+ * Paginas de um PDF com UM valor so (ou sem valor): a pagina com o valor (e mais
+ * informacao fiscal) e a nota; as outras viram COMPLEMENTAR e emprestam o que falta
+ * (chave da NF-e, CNPJ, data...). Valores diferentes em paginas diferentes = compras
+ * diferentes: continuam separadas.
+ */
+function juntarPaginasDaMesmaCompra(resultado) {
+    const principais = resultado.filter((r) => r.papel === "PRINCIPAL");
+    if (principais.length < 2) return;
+    const valores = new Set(principais.map((r) => centavos(r.ocr.valor)).filter((v) => v));
+    if (valores.size > 1) return;
+    const [principal] = [...principais].sort((a, b) => (centavos(b.ocr.valor) ? 1 : 0) - (centavos(a.ocr.valor) ? 1 : 0) || pesoFiscal(b.ocr) - pesoFiscal(a.ocr));
+    for (const outra of principais) {
+        if (outra === principal) continue;
+        outra.papel = "COMPLEMENTAR";
+        outra.principal_indice = principal.indice;
+        for (const campo of CAMPOS_EMPRESTADOS) if (!principal.ocr[campo] && outra.ocr[campo]) principal.ocr[campo] = outra.ocr[campo];
+        if (!(principal.ocr.itens || []).length && (outra.ocr.itens || []).length) principal.ocr.itens = outra.ocr.itens;
+    }
+    principal.ocr.paginas_juntadas = principais.length;
 }
 
 /** Chave NFC-e/NF-e de 44 digitos valida (identidade forte do documento). */
