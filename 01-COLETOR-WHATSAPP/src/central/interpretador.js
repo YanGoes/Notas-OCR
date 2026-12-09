@@ -149,6 +149,11 @@ function tipoDoTexto(texto) {
     return null;
 }
 
+const RE_MERCADO_LIVRE = /\b(?:mercado\s*livre|mercadolivre|ebazar)\b/;
+const RE_MERCADO_LIVRE_G = /\b(?:mercado\s*livre|mercadolivre|ebazar)\b/gi;
+const RE_PALAVRAS_DE_LIGACAO = /\b(?:compras?|pedidos?|do|da|de|no|na|em|pelo|pela|via|site|app|aplicativo)\b/g;
+// Linha que so diz que a despesa e do escritorio/administrativo (texto ja normalizado, sem acento).
+const RE_DESTINO_ESCRITORIO = /^(?:(?:despesas?|compras?|gastos?|notas?)\s+)?(?:(?:do|de|da|para|pro|pra|no|na)\s+)?(?:(?:o|a)\s+)?(?:escritorio|administrativ[oa]s?|administracao)$/;
 const RE_DATA = /\b(\d{1,2}[/.-]\d{1,2}[/.-](?:\d{4}|\d{2}))\b/;
 const RE_ROTULO_CENTRO = /^\s*(?:centro\s*(?:de\s*)?custos?|projeto|obra|cc)\b\s*[:\-,.]?\s*(.*)$/i;
 // "Qtd 3 almoço" e tambem "Qtd 3+3 hospedagem" (soma: 2 quartos de 3 = 6 pessoas).
@@ -313,6 +318,19 @@ function extrair(cad, texto, { nomeRemetente = "", pessoa = null, referencia = n
         if (aguardandoProjeto && !linhaDeOutroAssunto(cad, linha, normal)) {
             dados.projeto_texto = linha;
             aguardandoProjeto = false;
+            continue;
+        }
+
+        // "mercado livre" escrito pelo operador: e o FORNECEDOR (a nota do marketplace traz a
+        // razao social de quem vendeu: "LTDA", "Saida"...). Sozinha, a linha nao vira descricao.
+        if (RE_MERCADO_LIVRE.test(normal)) {
+            dados.fornecedor_texto = "MERCADO LIVRE";
+            if (!normalizar(linha.replace(RE_MERCADO_LIVRE_G, " ")).replace(RE_PALAVRAS_DE_LIGACAO, " ").trim()) continue;
+        }
+        // "Despesa escritório", "para o escritório", "administrativo": centro administrativo (LP).
+        if (RE_DESTINO_ESCRITORIO.test(normal)) {
+            dados.escritorio = true;
+            if (!dados.projeto_texto) dados.projeto_texto = "Escritório";
             continue;
         }
 

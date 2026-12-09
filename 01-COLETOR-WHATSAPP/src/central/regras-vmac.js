@@ -605,6 +605,14 @@ function montarPrevia({ ocr = null, legenda = {}, contexto = {}, politica = null
         fornecedor = { nome: aprendido, origem: "corrigido_antes_para_este_cnpj", nome_lido: ocr?.fornecedor || null };
         avisos.push(`Fornecedor "${aprendido}": é o que você escolheu antes para este CNPJ.`);
     }
+    // Fornecedor escrito na mensagem ("mercado livre"): vale o que o operador disse, se existir no cadastro.
+    if (legenda?.fornecedor_texto) {
+        const dito = cadastros.resolverFornecedor(cad, legenda.fornecedor_texto, null);
+        if (dito?.nome && ["fornecedor_recorrente", "fornecedor_cadastrado"].includes(dito.origem) && normalizar(dito.nome) !== normalizar(fornecedor.nome)) {
+            avisos.push(`Fornecedor "${dito.nome}" pela mensagem do operador (a nota dizia "${fornecedor.nome || ocr?.fornecedor || "sem nome"}").`);
+            fornecedor = { nome: dito.nome, origem: "mensagem_da_foto", nome_lido: ocr?.fornecedor || fornecedor.nome_lido || null };
+        }
+    }
     campos.fornecedor = { valor: fornecedor.nome, origem: fornecedor.origem, nome_lido: fornecedor.nome_lido || ocr?.fornecedor || null, cnpj_lido: ocr?.cnpj || null };
     if (ocr && !fornecedor.nome) pendencias.push("Fornecedor não foi lido na nota.");
 
@@ -1037,6 +1045,18 @@ function montarPrevia({ ocr = null, legenda = {}, contexto = {}, politica = null
             if (!categoriaAdm.id) pendencias.push(`Categoria "${categoriaAdm.nome}" sem ID do Conta Azul; sincronize as categorias.`);
         } else if (categoriaAdm && sugeridoAdministrativo && !iguaisTexto(campos.categoria.nome, categoriaAdm.nome)) {
             campos.categoria.sugestao = { nome: categoriaAdm.nome, origem: "despesa_administrativa" };
+        }
+    }
+
+    // Operador escreveu "despesa escritório" e a nota nao e refeicao/material de campo/posto...:
+    // categoria de escritorio (Yan, 09/12/2026, compra no Mercado Livre).
+    if (legenda?.escritorio && centroAdministrativo && tipo === "OUTROS" && !material && !campos.categoria.nome) {
+        const escritorio = cadastros.categoriaPorNome(cad, "Materiais p/ Escritório");
+        if (escritorio) {
+            campos.categoria = { nome: escritorio.nome, id: escritorio.id, origem: "mensagem_da_foto" };
+            for (let i = pendencias.length - 1; i >= 0; i -= 1) if (/^Categoria (não definida|")/.test(pendencias[i])) pendencias.splice(i, 1);
+            if (!escritorio.id) pendencias.push(`Categoria "${escritorio.nome}" sem ID do Conta Azul; sincronize as categorias.`);
+            avisos.push(`Despesa de escritório pela mensagem: categoria "${escritorio.nome}"; confira.`);
         }
     }
 
