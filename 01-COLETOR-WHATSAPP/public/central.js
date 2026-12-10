@@ -950,7 +950,8 @@ function preencherPeloTipo(campos, detalhe) {
     const modeloDoTipo = (info, atual) => {
         if (!info) return null;
         if (comModeloDePessoas(info)) {
-            const n = numero(pessoas) || Number(detalhe.valores?.pessoas) || 0;
+            // So o que esta no campo agora (o valor salvo antes nao volta sozinho depois de trocar o tipo).
+            const n = pessoas ? numero(pessoas) : Number(detalhe.valores?.pessoas) || 0;
             return n > 0 ? `${info.rotulo} - ${n} ${n === 1 ? "PESSOA" : "PESSOAS"}` : `${info.rotulo} - `;
         }
         if (info.codigo === "ABASTECIMENTO") {
@@ -1010,15 +1011,13 @@ function preencherPeloTipo(campos, detalhe) {
         if (!info) return;
         tipoTrocado = true;
         if (categoria && info.categoria && valorDoControle(categoria) !== info.categoria && typeof categoria.definir === "function") categoria.definir(info.categoria);
-        // Quantidade de pessoas do NOVO tipo, pelo cabecalho do dia ("Qtd 3+3 hospedagem",
-        // "Qtd 3 janta"), igual a IA faz ao ler: escolher Hoteis ja traz as pessoas da hospedagem.
-        const qtdDoTipo = comModeloDePessoas(info)
-            ? (detalhe.lote?.quantidades?.refeicoes_e_tipos || []).find((item) => item.tipo === info.codigo && item.semantica === "PESSOAS")?.quantidade
-            : null;
-        if (pessoas && qtdDoTipo > 0 && numero(pessoas) !== qtdDoTipo) {
-            if (typeof pessoas.definir === "function") pessoas.definir(qtdDoTipo);
+        // Quem troca o tipo DIGITA os dados do tipo novo: o programa nao preenche a
+        // quantidade de pessoas sozinho (nem do cabecalho do dia, nem a do tipo antigo).
+        // Pedido do Yan, 10/12/2026: lanche -> almoco virava "6 pessoas" sozinho.
+        if (pessoas && String(valorDoControle(pessoas)).trim() !== "") {
+            if (typeof pessoas.definir === "function") pessoas.definir("");
             else {
-                pessoas.value = String(qtdDoTipo);
+                pessoas.value = "";
                 pessoas.dispatchEvent(new Event("input"));
                 pessoas.dispatchEvent(new Event("change"));
             }
