@@ -259,7 +259,8 @@
       "servico": "VDROD",
       "apelidos": [
         "IMTRAFF CICLO II",
-        "IMTRAFF CICLO 2 MT"
+        "IMTRAFF CICLO 2 MT",
+        "mancha e pêndulo Mato Grosso Intraff"
       ],
       "cartao": "INTER"
     },
@@ -272,7 +273,10 @@
       "servico": "FWD E ADE",
       "apelidos": [
         "Dutra Rio SP",
-        "Dutra SP"
+        "Dutra SP",
+        "SP / rio Dutra",
+        "SP /Ubatuba ccr",
+        "SP /Ubatuba"
       ],
       "busca_centro_conta_azul": "IMTRAFF - MOTIVA RIO/SP (FWD/ADE)",
       "cartao": "INTER"
@@ -287,7 +291,8 @@
       "apelidos": [
         "MG/ES",
         "DYNA BR 262 MG/ES",
-        "BR 262 MG/ES"
+        "BR 262 MG/ES",
+        "FWD. Espírito santo"
       ],
       "busca_centro_conta_azul": "DYNA BR 262 MG/ES",
       "cartao": "INTER"
@@ -306,9 +311,21 @@
         "S3 ENG - BR/SP FWD",
         "S3 ENG",
         "191 SP",
-        "SP 191"
+        "SP 191",
+        "FWD SP"
       ],
       "cartao": "INTER"
+    },
+    {
+      "nome_oficial": "ETEL OAEs PR/2026",
+      "id_sistema_projetos": null,
+      "centro_conta_azul": "ETEL OAEs PR/2026",
+      "id_conta_azul": null,
+      "ativo": null,
+      "servico": null,
+      "apelidos": [
+        "OAE ETEL PR"
+      ]
     }
   ]
 }
