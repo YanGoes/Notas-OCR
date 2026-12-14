@@ -377,7 +377,8 @@ function regenerarPrevia(db, cad, despesaId, { regras = {}, hoje = new Date() } 
 
     const previa = montarPrevia({ ocr, legenda: legendaCompleta, contexto: bloco.contextoComBloco(ctx, complementos), politica, identificacao, cad, regras, hoje,
         pessoasRecentes: consultaPessoas(db, { pessoaId: identificacao.pessoa?.id, remetenteId: mensagem.remetente_id, excluir: [despesaId] }),
-        habitos: habitosDoOperador(db, identificacao.pessoa?.id), ...doOperador(db, identificacao.pessoa?.id, [despesaId]) });
+        // A propria nota nunca entra no costume do operador (na medicao ela ja esta aprovada).
+        habitos: habitosDoOperador(db, identificacao.pessoa?.id, { excluirDespesas: [despesaId] }), ...doOperador(db, identificacao.pessoa?.id, [despesaId]) });
     comAvisosDoBloco(previa, legendaCompleta);
     comAvisoAtribuicao(previa, cad, identificacao);
     if (leituraFalhou) previa.pendencias.unshift("Leitura automática falhou. Leia a imagem manualmente.");

@@ -5,6 +5,7 @@
 // =============================================================================
 //
 // Uso: node ferramentas/medir-contra-aprovadas.js   (npm run central:medir)
+//      node ferramentas/medir-contra-aprovadas.js --reprocessar   (jeito antigo: banco vazio)
 //      node ferramentas/medir-contra-aprovadas.js --operadores=almir,lorran
 //
 // Com --operadores, so entram as notas de quem manda no padrao combinado (a
@@ -25,11 +26,13 @@
 // =============================================================================
 
 const crypto = require("crypto");
+const os = require("os");
 const fs = require("fs");
 const path = require("path");
 const banco = require("../src/central/banco");
 const cadastros = require("../src/central/cadastros");
-const { processarFoto, processarMensagemTexto, lerDespesa } = require("../src/central/orquestrador");
+const { processarFoto, processarMensagemTexto, lerDespesa, regenerarPrevia } = require("../src/central/orquestrador");
+const { dividirDocumentos } = require("../src/central/documentos");
 const { CAMPOS, valorDoCampo } = require("../src/central/revisao");
 const { normalizar } = require("../src/central/texto");
 const maturidade = require("../src/central/maturidade");
@@ -45,6 +48,7 @@ const SAIDA = path.join(RAIZ, "dados", "aprendizado", "medicao-aprovadas.json");
 
 // Os que pesam no lancamento; pessoas e descricao sao conferencia.
 const PRINCIPAIS = ["data_competencia", "valor", "fornecedor", "tipo", "categoria", "centro_custo", "pagamento", "litros", "placa", "odometro"];
+const REPROCESSAR = process.argv.includes("--reprocessar");
 const OPERADORES = (process.argv.find((a) => a.startsWith("--operadores=")) || "").slice(13).split(",").map((o) => o.trim().toLowerCase()).filter(Boolean);
 
 const comparavel = (valor) => (valor == null ? null : typeof valor === "string" ? normalizar(valor) : JSON.stringify(valor));
@@ -52,8 +56,22 @@ const comparavel = (valor) => (valor == null ? null : typeof valor === "string" 
 // Igual para a medicao: litros com diferenca de arredondamento (66,269 x 66,27)
 // e descricao que so ganhou o complemento "- REEMBOLSO X" (regra de 25/10,
 // que a nota aprovada antes nao tinha).
+// Centro de custo pelo CENTRO, nao pelo texto: "DESPESAS ADMINISTRATIVAS" e
+// "VMAC - LP - DESPESAS ADMINISTRATIVAS" sao o mesmo (renomeado no cadastro em 07/12).
+let cadastrosDaMedicao = null;
+function mesmoCentro(a, b) {
+    if (!a || !b) return false;
+    cadastrosDaMedicao ||= cadastros.carregar();
+    const projetoDe = (nome) => {
+        const r = cadastros.resolverProjeto(cadastrosDaMedicao, nome);
+        return r.status === "RESOLVIDO" ? normalizar(r.projeto.nome_oficial) : normalizar(nome);
+    };
+    return projetoDe(a) === projetoDe(b);
+}
+
 function igual(chave, nova, certo, camposNovos) {
     if (comparavel(nova) === comparavel(certo)) return true;
+    if (chave === "centro_custo" && mesmoCentro(nova, certo)) return true;
     if (chave === "litros" && Number.isFinite(Number(nova)) && Math.abs(Number(nova) - Number(certo)) <= 0.011) return true;
     const complemento = camposNovos?.descricao?.complemento;
     if (chave === "descricao" && complemento && typeof nova === "string" && !String(certo).includes(complemento)) {
@@ -92,6 +110,59 @@ function executar() {
         motivos.get(linha.despesa_id).set(linha.campo, linha.tipo_erro);
     }
 
+    const refeitas = REPROCESSAR ? reprocessarDoZero(real, cad, regras) : regerarNaCopia(real, cad, regras, aprovadas);
+    return comparar({ aprovadas, motivos, ...refeitas });
+}
+
+/**
+ * Jeito NOVO (padrao, 14/12/2026): copia o banco real e refaz a previa de cada nota
+ * aprovada com a versao atual do programa, usando as MESMAS mensagens, cabecalhos,
+ * atribuicoes ("notas no nome do Everson", atribuir na Central) e uploads manuais
+ * que a nota teve de verdade. A leitura da foto e refeita com o normalizador atual
+ * (resposta do Azure guardada, sem custo). Uma nota por vez, desfeita em seguida:
+ * as outras notas do dia continuam como foram aprovadas. A propria nota nao entra
+ * no costume do operador.
+ */
+function regerarNaCopia(real, cad, regras, aprovadas) {
+    const copia = path.join(os.tmpdir(), `vmac-medicao-${process.pid}-${Date.now()}.db`);
+    real.exec(`VACUUM INTO '${copia.replace(/'/g, "''")}'`);
+    const db = banco.abrir(copia);
+    const novasPorId = new Map();
+    let semLeitura = 0; let semRegerar = 0;
+    const desfazer = new Error("desfazer");
+    const atualizarLeitura = db.prepare("UPDATE documentos SET ocr = ? WHERE id = ?");
+    try {
+        for (const aprovada of aprovadas) {
+            const doc = db.prepare(`SELECT doc.id, doc.indice FROM despesas d JOIN documentos doc ON doc.id = d.documento_id WHERE d.id = ?`).get(aprovada.id);
+            const bruto = respostaAzure(aprovada.arquivo);
+            if (!bruto) semLeitura += 1;
+            try {
+                banco.transacao(db, () => {
+                    // Leitura com o normalizador ATUAL (melhorias de OCR entram na medicao).
+                    if (doc && bruto) {
+                        const lido = dividirDocumentos(bruto).find((d) => d.indice === doc.indice);
+                        if (lido) atualizarLeitura.run(JSON.stringify(lido.ocr), doc.id);
+                    }
+                    db.prepare("DELETE FROM correcoes WHERE despesa_id = ?").run(aprovada.id);
+                    db.prepare("UPDATE despesas SET estado = 'AGUARDANDO_REVISAO' WHERE id = ?").run(aprovada.id);
+                    novasPorId.set(aprovada.id, [regenerarPrevia(db, cad, aprovada.id, { regras, hoje: new Date() })]);
+                    throw desfazer;
+                });
+            } catch (erro) { if (erro !== desfazer) semRegerar += 1; }
+        }
+    } finally {
+        db.close();
+        for (const sufixo of ["", "-wal", "-shm"]) { try { fs.unlinkSync(copia + sufixo); } catch (_) { /* ja apagado */ } }
+    }
+    return { novasPorId, semLeitura, semRegerar };
+}
+
+/**
+ * Jeito ANTIGO (--reprocessar): recria tudo num banco vazio, foto por foto e texto
+ * por texto. Perde atribuicoes feitas na Central, uploads manuais etc. (o centro de
+ * custo saia vazio: 24% em 14/12 contra 68% medido do jeito novo).
+ */
+function reprocessarDoZero(real, cad, regras) {
     // Reprocessa as fotos com a versao atual, em memoria (as mensagens de
     // contexto vem na ordem em que chegaram).
     const temporario = banco.abrir(":memory:");
@@ -128,12 +199,16 @@ function executar() {
         });
         novasPorArquivo.set(linha.arquivo, resultado.despesas.map((id) => lerDespesa(temporario, id)));
     }
+    return { novasPorArquivo, semLeitura };
+}
 
+/** Compara cada nota aprovada com a previa refeita e grava a medicao. */
+function comparar({ aprovadas, motivos, novasPorId = null, novasPorArquivo = null, semLeitura = 0, semRegerar = 0 }) {
     const placar = {};
     const detalhes = [];
     let comparadas = 0; let perfeitas = 0; let perfeitasAntes = 0; let perfeitasPrincipais = 0;
     for (const aprovada of aprovadas) {
-        const candidatas = novasPorArquivo.get(aprovada.arquivo) || [];
+        const candidatas = (novasPorId ? novasPorId.get(aprovada.id) : novasPorArquivo?.get(aprovada.arquivo)) || [];
         if (!candidatas.length) continue;
         const final = JSON.parse(aprovada.campos);
         const original = JSON.parse(aprovada.campos_originais || aprovada.campos);
@@ -168,6 +243,7 @@ function executar() {
 
     const resultado = {
         gerado_em: new Date().toISOString(), operadores: OPERADORES.length ? OPERADORES : "todos", aprovadas: aprovadas.length, comparadas, fotos_sem_leitura_guardada: semLeitura,
+        metodo: novasPorId ? "regerada_na_copia_do_banco" : "reprocessada_do_zero", nao_regeradas: semRegerar,
         notas_inteiras_certas: { atual: perfeitas, antes: perfeitasAntes, de: comparadas },
         notas_certas_nos_principais: { atual: perfeitasPrincipais, de: comparadas, campos: PRINCIPAIS },
         por_campo: Object.fromEntries(Object.entries(placar).map(([chave, p]) => [chave, { rotulo: p.rotulo, total: p.total, acertos: p.depois, acertos_antes: p.antes }])),
@@ -177,6 +253,7 @@ function executar() {
     fs.mkdirSync(path.dirname(SAIDA), { recursive: true });
     fs.writeFileSync(SAIDA, JSON.stringify(resultado, null, 2), "utf8");
 
+    console.log(`Metodo: ${resultado.metodo}${semRegerar ? ` (${semRegerar} nota(s) sem como refazer: sem mensagem de origem)` : ""}.`);
     if (OPERADORES.length) console.log(`So as notas de: ${OPERADORES.join(", ")}`);
     console.log(`Notas certas nos campos principais: ${perfeitasPrincipais} de ${comparadas}.`);
     console.log(`Aprovadas: ${aprovadas.length} | comparadas com a versao atual: ${comparadas} | notas inteiras certas: ${perfeitas} de ${comparadas} (antes: ${perfeitasAntes}).\n`);
