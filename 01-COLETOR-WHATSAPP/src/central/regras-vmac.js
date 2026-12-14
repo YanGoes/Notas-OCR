@@ -362,17 +362,23 @@ function pessoasPelaNota(ocr, tipo) {
 }
 
 function decidirPessoas({ tipo, legenda, lote, ocr = null, habitos = null, recentes = null }) {
-    if (legenda?.pessoas?.quantidade) return { valor: legenda.pessoas.quantidade, origem: "mensagem_da_foto", confirmado: true };
+    if (legenda?.pessoas?.quantidade) {
+        // fonte: escrito_na_nota / mensagem_depois_da_foto (bloco do dia); nomes na legenda = nomes_na_legenda.
+        const origem = legenda.pessoas.fonte || (legenda.pessoas.origem === "nomes" ? "nomes_na_legenda" : "mensagem_da_foto");
+        return { valor: legenda.pessoas.quantidade, origem, confirmado: true };
+    }
     const declarado = lote?.quantidades?.pessoas;
     const qtdLote = (lote?.quantidades?.refeicoes_e_tipos || []).find((item) => item.tipo === tipo);
+    // Mensagem mandada DEPOIS das fotos do dia ("Qtd 5 almoço" no fim do bloco) ou cabecalho.
+    const doLote = (item) => (item?.origem === "mensagem_do_bloco" ? "mensagem_do_bloco" : "cabecalho_do_lote");
     // A quantidade DO TIPO vence a contagem geral: "Qtd 3+3 hospedagem" = 6 na
     // hospedagem, mesmo com "3 colaboradores" em outra linha do cabecalho.
     if (qtdLote?.semantica === "PESSOAS") {
         // "Qtd 3 almoço" = 3 pessoas (padrao combinado com os operadores).
-        return { valor: qtdLote.quantidade, origem: "cabecalho_do_lote", confirmado: true };
+        return { valor: qtdLote.quantidade, origem: doLote(qtdLote), confirmado: true };
     }
     if (declarado?.quantidade && (!declarado.tipo || declarado.tipo === tipo)) {
-        return { valor: declarado.quantidade, origem: "cabecalho_do_lote", confirmado: true };
+        return { valor: declarado.quantidade, origem: doLote(declarado), confirmado: true };
     }
     if (qtdLote) {
         // Mensagens antigas (antes do padrao): pode ser pessoas ou notas, a confirmar.

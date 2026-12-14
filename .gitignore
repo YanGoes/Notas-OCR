@@ -81,6 +81,8 @@ openspec/
 
 # Cadastro de pessoas com telefones (dado pessoal, LGPD)
 configuracao/pessoas.json
+configuracao/pessoas.json.*
+**/pessoas.json.*
 # Banco local da Central
 *.db
 *.db-wal

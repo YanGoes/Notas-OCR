@@ -19,6 +19,7 @@ const ORIGENS = {
     legenda_da_foto: "legenda da foto", lote_do_dia: "mensagem do dia", estabelecimento_da_nota: "tipo de estabelecimento na nota",
     itens_da_nota: "itens da nota", horario_da_nota_pista: "pelo horário da nota (só pista)", horario_da_nota_confirmado_pelo_lote: "horário confirmado pela mensagem do dia",
     quantidade_do_lote_semantica_indeterminada: "\"Qtd\" da mensagem do dia (não confirmado)", texto: "mensagem", regra_especial_sem_categoria: "regra especial (sem categoria)",
+    escrito_na_nota: "escrito à mão na nota", mensagem_depois_da_foto: "mensagem depois da foto", mensagem_do_bloco: "mensagem do dia (depois das fotos)", nomes_na_legenda: "nomes na legenda",
 };
 Object.assign(ORIGENS, {
     fornecedor_generico_do_tipo: "fornecedor padrão do tipo", itens_da_nota: "estimado pelos itens da nota (confirme)",

@@ -46,7 +46,7 @@ if (-not $lista) { Registrar "sem alteracoes: nada para subir"; exit 0 }
 $arquivos = $lista -split "`r?`n" | Where-Object { $_ }
 
 # Trava de seguranca
-$proibido = '(^|/)(\.env(\..*)?|config\.json|pessoas\.json|tokens?[^/]*\.json|[^/]*\.(db|db-wal|db-shm|pem|pfx|p12|key))$|(^|/)(dados|\.baileys_sessao|\.whatsapp_sessao|_backup[^/]*|navegador-conta-azul[^/]*)/'
+$proibido = '(^|/)(\.env(\..*)?|config\.json|pessoas\.json[^/]*|tokens?[^/]*\.json|[^/]*\.(db|db-wal|db-shm|pem|pfx|p12|key))$|(^|/)(dados|\.baileys_sessao|\.whatsapp_sessao|_backup[^/]*|navegador-conta-azul[^/]*)/'
 $perigosos = @($arquivos | Where-Object { $_ -match $proibido -and $_ -notmatch '\.exemplo\.json$' })
 $grandes = @($arquivos | Where-Object { $f = Join-Path $raiz $_; (Test-Path -LiteralPath $f) -and (Get-Item -LiteralPath $f).Length -gt 20MB })
 if ($perigosos.Count -or $grandes.Count) {

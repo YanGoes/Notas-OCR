@@ -186,7 +186,8 @@ function dividirDocumentos(bruto, modelId = "prebuilt-receipt") {
             }, modelId));
 
     const resultado = lidos.map(({ resposta_bruta: _bruta, ...ocr }, indice) => ({
-        indice, ocr, papel: "PRINCIPAL", principal_indice: null,
+        indice, ocr: { ...ocr, texto_manuscrito: manuscritoDoDocumento(analise, !colunas && !empilhados && documentos.length > 1 ? documentos[indice] : null) },
+        papel: "PRINCIPAL", principal_indice: null,
     }));
 
     // Mesma compra em dois papeis: mesmo valor e mesma data (ou data ausente em um).
@@ -211,6 +212,32 @@ function dividirDocumentos(bruto, modelId = "prebuilt-receipt") {
         if (paginas.size > 1) juntarPaginasDaMesmaCompra(resultado);
     }
     return resultado;
+}
+
+/**
+ * Texto ESCRITO A MAO na foto (o Azure marca em `styles` com isHandwritten), por
+ * exemplo "Almir e Gustavo", "janta", "hilux", "3p". Com varias notas na foto, so
+ * o que cai dentro do trecho da nota `documento`. null quando nao ha letra de mao.
+ */
+function manuscritoDoDocumento(analise, documento = null) {
+    const conteudo = String(analise?.content || "");
+    const estilos = (analise?.styles || []).filter((s) => s?.isHandwritten && Number(s.confidence ?? 1) >= 0.5);
+    if (!conteudo || !estilos.length) return null;
+    const limites = Array.isArray(documento?.spans) && documento.spans.length
+        ? documento.spans.map((s) => [s.offset, s.offset + s.length]) : null;
+    const dentro = (span) => !limites || limites.some(([ini, fim]) => span.offset >= ini && span.offset < fim);
+    const trechos = estilos.flatMap((s) => s.spans || []).filter(dentro).sort((a, b) => a.offset - b.offset)
+        .map((span) => conteudo.slice(span.offset, span.offset + span.length).trim()).filter(Boolean);
+    const texto = [...new Set(trechos)].join("\n").trim();
+    return texto || null;
+}
+
+/** Letra de mao da nota `indice` a partir da resposta bruta guardada (notas antigas). */
+function manuscritoDaRespostaBruta(bruto, indice = 0, modelId = "prebuilt-receipt") {
+    try {
+        const docs = dividirDocumentos(bruto, modelId);
+        return docs.find((d) => d.indice === indice)?.ocr?.texto_manuscrito ?? null;
+    } catch (_) { return null; }
 }
 
 const paginaDoDocumento = (documento) => Number(documento?.boundingRegions?.[0]?.pageNumber) || null;
@@ -256,4 +283,4 @@ function impressaoDigital(ocr) {
     return [emissor, ocr.data, valor, ocr.hora || "sem-hora"].join("|");
 }
 
-module.exports = { dividirDocumentos, recibosEmpilhados, colunasDaFoto, pareceViaDePagamento, chaveNfce, impressaoDigital, textoDoDocumento };
+module.exports = { dividirDocumentos, manuscritoDoDocumento, manuscritoDaRespostaBruta, recibosEmpilhados, colunasDaFoto, pareceViaDePagamento, chaveNfce, impressaoDigital, textoDoDocumento };

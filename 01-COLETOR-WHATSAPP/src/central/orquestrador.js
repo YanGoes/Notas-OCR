@@ -18,6 +18,7 @@ const { dividirDocumentos, chaveNfce, impressaoDigital } = require("./documentos
 const { montarPrevia } = require("./regras-vmac");
 const { habitosDoOperador, pessoasDeclaradasRecentes } = require("./habitos");
 const regrasOperador = require("./regras-operador");
+const bloco = require("./bloco");
 
 /** Regras confirmadas e frota recente do operador, para a classificacao. */
 const doOperador = (db, pessoaId, excluir = []) => ({
@@ -155,6 +156,13 @@ function comAvisoAtribuicao(previa, cad, identificacao) {
     return previa;
 }
 
+/** Diz de onde veio o que o bloco completou (nomes, "5 pessoas" depois da foto, escrito na nota). */
+function comAvisosDoBloco(previa, legenda) {
+    const avisos = legenda?.avisos_do_bloco || [];
+    if (avisos.length) previa.avisos = [...(previa.avisos || []), ...avisos];
+    return previa;
+}
+
 const MOTIVO_SEM_NOTA = "descartada automaticamente: a foto não é nota (sem valor, data, CNPJ, itens nem chave fiscal)";
 
 /**
@@ -204,11 +212,15 @@ function processarFoto(db, cad, { arquivo, sha256, meta = {}, brutoAzure = null,
         const politicaVigente = politica(legenda.projeto_texto || ctx.projeto?.texto);
         // obterHabitos: a medicao passa os habitos de OUTRO banco (sem a propria nota).
         const habitos = obterHabitos ? obterHabitos(registro.pessoa?.pessoa?.id) : habitosDoOperador(db, registro.pessoa?.pessoa?.id);
-        const base = { legenda, contexto: ctx, politica: politicaVigente, identificacao: registro.pessoa, cad, regras, hoje, habitos,
+        // Bloco do dia: textos mandados depois da foto ("5 pessoas", "Qtd 5 almoço" no fim do dia).
+        const complementos = bloco.complementosDaFoto(db, cad, { grupoId, remetenteId, momento, pessoa: registro.pessoa?.pessoa });
+        const base = { legenda, contexto: bloco.contextoComBloco(ctx, complementos), politica: politicaVigente, identificacao: registro.pessoa, cad, regras, hoje, habitos,
             pessoasRecentes: consultaPessoas(db, { pessoaId: registro.pessoa?.pessoa?.id, remetenteId }), ...doOperador(db, registro.pessoa?.pessoa?.id) };
+        const legendaDaNota = (ocr) => bloco.completarLegenda(cad, legenda, { manuscrito: ocr?.texto_manuscrito || null, direto: complementos.direto, pessoa: registro.pessoa?.pessoa });
 
         if (!brutoAzure) {
-            const previa = comAvisoAtribuicao(montarPrevia({ ...base, ocr: { erro_leitura: erroLeitura } }), cad, registro.pessoa);
+            const legendaCompleta = legendaDaNota(null);
+            const previa = comAvisoAtribuicao(comAvisosDoBloco(montarPrevia({ ...base, legenda: legendaCompleta, ocr: { erro_leitura: erroLeitura } }), legendaCompleta), cad, registro.pessoa);
             previa.pendencias.unshift(`Leitura automática falhou${erroLeitura ? `: ${erroLeitura}` : ""}. Leia a imagem manualmente.`);
             const id = inserirDespesa(db, { midiaId, mensagemRef: registro.mensagemRef, loteId: ctx.lote?.id, previa, estado: "AGUARDANDO_REVISAO" });
             return { midiaId, repetida: false, despesas: [id] };
@@ -229,7 +241,8 @@ function processarFoto(db, cad, { arquivo, sha256, meta = {}, brutoAzure = null,
             idPorIndice.set(documento.indice, Number(documentoId));
             if (documento.papel !== "PRINCIPAL") continue;
 
-            const previa = comAvisoAtribuicao(montarPrevia({ ...base, ocr: documento.ocr }), cad, registro.pessoa);
+            const legendaCompleta = legendaDaNota(documento.ocr);
+            const previa = comAvisoAtribuicao(comAvisosDoBloco(montarPrevia({ ...base, legenda: legendaCompleta, ocr: documento.ocr }), legendaCompleta), cad, registro.pessoa);
 
             // Mesma nota fiscal (chave NFC-e) ja registrada em outra foto: nao gera despesa nova.
             const mesmaNota = chave ? db.prepare(`
@@ -287,6 +300,14 @@ function processarMensagemTexto(db, cad, msg, { regras = {}, hoje = new Date() }
             WHERE md.grupo_id = ? AND md.mensagem_id = ? AND md.remetente_id = ?`).all(String(msg.grupoId), String(msg.citadoId), String(msg.remetenteId))
             .map((linha) => linha.id);
         return { ...registro, despesa: null, refeitas: regenerarVarias(db, cad, ids, { regras, hoje }) };
+    }
+    // "5 pessoas", "Qtd 5 almoço", "Gustavo/Everson" mandados DEPOIS das fotos do dia:
+    // refaz as notas em revisao desse bloco para elas lerem a informacao nova.
+    const informaNotas = registro.nova && !dados.sem_comprovante && bloco.temAlgoUtil(dados)
+        && ![INTENCOES.INICIO_LOTE_DIARIO, INTENCOES.ATRIBUICAO_OPERADOR, INTENCOES.DEFINICAO_CARTAO_POR_PROJETO].includes(intencao);
+    if (informaNotas) {
+        const ids = bloco.notasDoBloco(db, { grupoId: msg.grupoId, remetenteId: msg.remetenteId, momento: msg.enviadaEm || Date.now() });
+        if (ids.length) return { ...registro, despesa: null, refeitas: regenerarVarias(db, cad, ids, { regras, hoje }) };
     }
     if (!registro.nova || intencao !== INTENCOES.INFORMACAO_DESPESA || !dados.sem_comprovante) {
         return { ...registro, despesa: null };
@@ -348,10 +369,16 @@ function regenerarPrevia(db, cad, despesaId, { regras = {}, hoje = new Date() } 
     const politica = contexto.politicaCartao(db, projetoTexto ? contexto.chaveProjeto(cad, projetoTexto, identificacao.pessoa).chave : null, momento);
     const leituraFalhou = Boolean(midia) && !documento;
     const ocr = documento ? lerJson(documento.ocr, {}) : leituraFalhou ? { erro_leitura: true } : null;
+    // Letra de mao: notas de antes desta versao nao tinham guardado; vem da resposta bruta.
+    const manuscrito = documento ? (ocr.texto_manuscrito !== undefined ? ocr.texto_manuscrito : bloco.manuscritoGuardado(midia?.arquivo, documento.indice)) : null;
+    const complementos = midia ? bloco.complementosDaFoto(db, cad, { grupoId: mensagem.grupo_id, remetenteId: mensagem.remetente_id, momento, pessoa: quemMandou.pessoa })
+        : { direto: [], tipados: [], geral: null };
+    const legendaCompleta = bloco.completarLegenda(cad, legenda, { manuscrito, direto: complementos.direto, pessoa: quemMandou.pessoa });
 
-    const previa = montarPrevia({ ocr, legenda, contexto: ctx, politica, identificacao, cad, regras, hoje,
+    const previa = montarPrevia({ ocr, legenda: legendaCompleta, contexto: bloco.contextoComBloco(ctx, complementos), politica, identificacao, cad, regras, hoje,
         pessoasRecentes: consultaPessoas(db, { pessoaId: identificacao.pessoa?.id, remetenteId: mensagem.remetente_id, excluir: [despesaId] }),
         habitos: habitosDoOperador(db, identificacao.pessoa?.id), ...doOperador(db, identificacao.pessoa?.id, [despesaId]) });
+    comAvisosDoBloco(previa, legendaCompleta);
     comAvisoAtribuicao(previa, cad, identificacao);
     if (leituraFalhou) previa.pendencias.unshift("Leitura automática falhou. Leia a imagem manualmente.");
     if (despesa.duplicada_de) previa.pendencias.push(`Possível duplicidade com a despesa #${despesa.duplicada_de} (mesmo emissor, data, valor e hora). Confirme se são compras diferentes.`);

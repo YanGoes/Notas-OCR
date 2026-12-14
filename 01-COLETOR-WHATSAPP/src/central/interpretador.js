@@ -244,7 +244,56 @@ function linhaDeOutroAssunto(cad, linha, normal) {
  * Le cada linha da mensagem e extrai o que ela diz.
  * @returns {object} dados extraidos, com `linhas_nao_entendidas` para auditoria
  */
-function extrair(cad, texto, { nomeRemetente = "", pessoa = null, referencia = null } = {}) {
+// ---------------------------------------------------------------------------
+// Pessoas pelos nomes (legenda, mensagem depois da foto ou escrito na nota)
+// ---------------------------------------------------------------------------
+const RE_INICIO_NOMES = /^(?:ja\s+(?:ta|esta)|pessoas?|comeram|comemos|foram|eram|com|hospedes?|quem\s+comeu)\b\s*[:\-]?\s*/;
+// Palavras comuns que aparecem em legenda mas nao sao nome de ninguem.
+const NAO_NOMES = new Set(["nota", "notas", "despesa", "despesas", "cartao", "credito", "debito", "inter", "nubank", "pix", "obs", "total",
+    "pago", "paga", "dia", "hoje", "ontem", "obrigado", "obrigada", "valeu", "ok", "sim", "nao", "rio", "dutra", "sp", "rj", "mg", "pr",
+    "centro", "custo", "projeto", "escritorio", "carro", "veiculo", "posto", "loja", "lanchonete", "restaurante", "padaria", "hotel"]);
+const RE_PESSOAS_CURTO = /^(\d{1,2})\s*p(?:ess)?\.?$/i;
+
+function nomesConhecidos(cad) {
+    const nomes = new Set();
+    for (const p of cad?.pessoas || []) {
+        for (const nome of [p.nome, ...(p.apelidos || [])].filter(Boolean)) {
+            const n = normalizar(nome);
+            nomes.add(n);
+            nomes.add(n.split(" ")[0]);
+        }
+    }
+    return nomes;
+}
+
+/**
+ * Lista de nomes de pessoas na linha (separados por "/", virgula, "+" ou "e"), ou
+ * null. Pelo menos um nome tem de ser de alguem do cadastro (ou serem 2+ nomes
+ * proprios com letra maiuscula), para "SP / rio Dutra" ou "Mercado / cafe" nao
+ * virarem pessoas. `aceitarUmNome`: um nome sozinho conta (escrito a mao na nota).
+ */
+function nomesNaLinha(cad, linha, { aceitarUmNome = false } = {}) {
+    const bruta = String(linha || "").trim();
+    if (!bruta || /\d/.test(bruta)) return null;
+    const semInicio = bruta.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(new RegExp(RE_INICIO_NOMES.source, "i"), "");
+    const partes = semInicio.split(/\s*(?:\/|,|;|\+|&|\s+e\s+)\s*/i).map((p) => p.trim()).filter(Boolean);
+    if (!partes.length || partes.length > 12) return null;
+    const conhecidos = nomesConhecidos(cad);
+    const ehPalavraDeNome = (p) => {
+        const n = normalizar(p);
+        return /^[a-z]+(?: [a-z]+)?$/.test(n) && n.length >= 3 && !NAO_NOMES.has(n) && !n.split(" ").some((w) => NAO_NOMES.has(w)) && !tipoDoTexto(p);
+    };
+    if (!partes.every(ehPalavraDeNome)) return null;
+    const conhecido = partes.some((p) => conhecidos.has(normalizar(p)) || conhecidos.has(normalizar(p).split(" ")[0]));
+    const maiusculas = partes.every((p) => /^[A-ZÀ-Ý]/.test(p));
+    if (partes.length === 1 && !aceitarUmNome) return null;
+    // Escrito a mao: a leitura erra maiuscula/minuscula ("bito formano" = um nome, #776).
+    const nomeEscritoAMao = aceitarUmNome && (maiusculas || partes.every((p) => normalizar(p).length >= 4));
+    if (!conhecido && !(maiusculas && partes.length >= 2) && !nomeEscritoAMao) return null;
+    return partes;
+}
+
+function extrair(cad, texto, { nomeRemetente = "", pessoa = null, referencia = null, manuscrito = false } = {}) {
     const dados = {
         data_declarada: null, projeto_texto: null, pagamento: null, valor_declarado: null,
         tipos: [], quantidades: [], pessoas: null, observacoes: [], itens_citados: [],
@@ -408,6 +457,13 @@ function extrair(cad, texto, { nomeRemetente = "", pessoa = null, referencia = n
             continue;
         }
 
+        // "3p" / "3 p" / "3 pess" sozinho na linha (comum escrito a mao na nota) = 3 pessoas.
+        const pessoasCurto = linha.match(RE_PESSOAS_CURTO);
+        if (pessoasCurto && !dados.pessoas) {
+            dados.pessoas = { quantidade: Number(pessoasCurto[1]), tipo: null, semantica: "PESSOAS", origem: "texto" };
+            continue;
+        }
+
         const quantidade = linha.match(RE_QUANTIDADE);
         if (quantidade) {
             const tipo = tipoDoTexto(quantidade[2]);
@@ -451,6 +507,16 @@ function extrair(cad, texto, { nomeRemetente = "", pessoa = null, referencia = n
             continue;
         }
 
+        // Quem comeu/dormiu, pelos NOMES: "Já tá Almir / barba" = 2 pessoas,
+        // "Gustavo/Everson/Guilherme" = 3 (pedido do Yan, 14/12/2026). So na legenda e
+        // nas mensagens: nome ESCRITO NA NOTA quase sempre e de quem atendeu (garcom,
+        // caixa: "Lucio", "Flavia"), medido em 253 notas aprovadas.
+        const nomes = !dados.pessoas && !manuscrito ? nomesNaLinha(cad, linha) : null;
+        if (nomes) {
+            dados.pessoas = { quantidade: nomes.length, tipo: null, semantica: "PESSOAS", origem: "nomes", nomes };
+            continue;
+        }
+
         // Linha solta que corresponde a um projeto do cadastro ("Goinfra G.O").
         if (!dados.projeto_texto && cadastros.pareceProjeto(cad, linha, pessoa)) {
             dados.projeto_texto = linha;
@@ -477,6 +543,17 @@ function extrair(cad, texto, { nomeRemetente = "", pessoa = null, referencia = n
             dados.projeto_texto = candidata;
             dados.projeto_inferido_por_posicao = true;
             dados.linhas_nao_entendidas = dados.linhas_nao_entendidas.filter((linha) => linha !== candidata);
+        }
+    }
+    // Escrito a mao na nota: "02 almoço", "3 janTas", "6 Refeição", "Referente à 02 refeições"
+    // = pessoas da refeicao (o garcom anota quantas refeicoes serviu).
+    if (manuscrito && !dados.pessoas) {
+        const refeicao = (dados.quantidades || []).find((q) => TIPOS_COM_PESSOAS.has(q.tipo) || q.tipo === "REFEICAO")
+            || (dados.itens_citados || []).map((i) => ({ ...i, tipo: tipoDoTexto(i.descricao) })).find((i) => i.tipo && (TIPOS_COM_PESSOAS.has(i.tipo) || i.tipo === "REFEICAO"));
+        const porExtenso = String(texto || "").match(/\b(?:referente\s+a\s+)?0?(\d{1,2})\s+(?:refei[cç](?:ao|oes|ões|ão)|almo[cç]os?|jantas?|jantares|lanches?|caf[eé]s?|marmitas?)\b/i);
+        const quantidade = Number(refeicao?.quantidade) || Number(porExtenso?.[1]) || null;
+        if (quantidade && quantidade <= 20) {
+            dados.pessoas = { quantidade, tipo: refeicao?.tipo && refeicao.tipo !== "REFEICAO" ? refeicao.tipo : null, semantica: "PESSOAS", origem: "refeicoes_escritas_na_nota" };
         }
     }
     return dados;
@@ -586,4 +663,4 @@ function projetoNaFrase(cad, frase) {
     return depoisDeProjeto ? depoisDeProjeto[1].trim() : null;
 }
 
-module.exports = { interpretar, extrair, tipoDoTexto, pagamentoDaLinha, atribuicaoNaFrase, podeAtribuir, diasDaAtribuicao, dataNosDias, textoDosDias, INTENCOES };
+module.exports = { interpretar, extrair, nomesNaLinha, tipoDoTexto, pagamentoDaLinha, atribuicaoNaFrase, podeAtribuir, diasDaAtribuicao, dataNosDias, textoDosDias, INTENCOES };
