@@ -871,7 +871,14 @@ async function consultarHistorico({ chat, desde, ate, maxPaginas = 40, baixarMid
                     ja_na_central: midiaJaRegistrada(m.key.id), arquivo: null };
                 if (midia && baixarMidias) {
                     try {
-                        const buffer = await downloadMediaMessage(m, "buffer", {}, { logger, reuploadRequest: socketAtual.updateMediaMessage });
+                        let buffer;
+                        try {
+                            buffer = await downloadMediaMessage(m, "buffer", {}, { logger, reuploadRequest: socketAtual.updateMediaMessage });
+                        } catch (_) {
+                            // Midia antiga saiu do servidor do WhatsApp: pede ao celular para reenviar e baixa de novo.
+                            const atualizada = await socketAtual.updateMediaMessage(m);
+                            buffer = await downloadMediaMessage(atualizada || m, "buffer", {}, { logger, reuploadRequest: socketAtual.updateMediaMessage });
+                        }
                         const ext = midia.mimetype === "application/pdf" ? ".pdf" : midia.mimetype === "image/png" ? ".png" : ".jpg";
                         item.arquivo = path.join(pasta, `${dataNome(m.messageTimestamp)}_${limparNome(m.key.id).slice(-12)}${ext}`);
                         fs.writeFileSync(item.arquivo, buffer);
