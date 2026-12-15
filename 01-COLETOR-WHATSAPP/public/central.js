@@ -939,6 +939,20 @@ function campoCabeNoTipo(chave, tipo) {
 }
 
 // Fornecedor generico escolhido -> tipo (espelha o servidor: revisao.tipoDoFornecedor).
+/** Categoria (nome da lista) que o fornecedor ja diz, ou null. Mesma regra da leitura automatica. */
+function categoriaPeloFornecedor(fornecedor) {
+    const texto = ` ${semAcento(fornecedor).replace(/[^a-z0-9]+/g, " ").trim()} `;
+    if (!texto.trim()) return null;
+    for (const regra of estado.opcoes?.categoria_por_fornecedor || []) {
+        const bate = (regra.palavras || []).some((palavra) => {
+            const termo = ` ${semAcento(palavra).replace(/[^a-z0-9]+/g, " ").trim()} `;
+            return termo.trim() && texto.includes(termo);
+        });
+        if (bate && (estado.opcoes?.categorias || []).some((c) => c.nome === regra.categoria)) return regra.categoria;
+    }
+    return null;
+}
+
 function tipoPeloFornecedor(fornecedor, tipoAtual, horaNota) {
     const nome = semAcento(fornecedor).trim();
     if (/^(restaurantes?|padaria|lanchonete)$/.test(nome)) {
@@ -1137,6 +1151,11 @@ function ligarCamposDependentes(campos, detalhe) {
         if (!tipo || typeof tipo.definir !== "function") return;
         const novo = tipoPeloFornecedor(valorDoControle(fornecedor), valorDoControle(tipo), detalhe.campos.hora_da_nota?.valor);
         if (novo && novo !== valorDoControle(tipo)) tipo.definir(novo);
+        // Fornecedor que ja diz a categoria (LAVANDERIA -> Lavanderia): pedido do Yan, 15/12/2026.
+        const categoria = entrada("categoria");
+        const pelo = categoriaPeloFornecedor(valorDoControle(fornecedor));
+        if (pelo && categoria && typeof categoria.definir === "function" && !(estado.opcoes?.tipos_categoria_propria || []).includes(valorDoControle(tipo))
+            && valorDoControle(categoria) !== pelo) categoria.definir(pelo);
     });
     aplicar();
 }

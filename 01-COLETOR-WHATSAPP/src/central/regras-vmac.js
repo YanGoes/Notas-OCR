@@ -919,6 +919,11 @@ function montarPrevia({ ocr = null, legenda = {}, contexto = {}, politica = null
         const lanches = cadastros.categoriaPorNome(cad, "ALIMENTACAO EM CAMPO");
         if (lanches) categoria = { ...lanches, origem: "so_bebidas" };
     }
+    if (!categoria && !TIPOS_CATEGORIA_PROPRIA.has(tipo)) {
+        // Fornecedor que ja diz a categoria (LAVANDERIA -> Lavanderia, FARMÁCIA -> Farmácia...).
+        const pelo = categoriaPeloFornecedor(cad, campos.fornecedor?.valor, campos.fornecedor?.nome_lido);
+        if (pelo) categoria = { ...pelo, origem: "categoria_do_fornecedor" };
+    }
     if (!categoria && TIPOS[tipo]?.categoria) {
         const encontrada = cadastros.categoriaPorNome(cad, TIPOS[tipo].categoria);
         categoria = encontrada ? { ...encontrada, origem: "regra_do_tipo" } : null;
@@ -1419,6 +1424,32 @@ function categoriaAdministrativa(cad, tipo, material) {
     return null;
 }
 
+// Tipos cuja categoria vem do proprio tipo ou do veiculo: o fornecedor nao muda.
+const TIPOS_CATEGORIA_PROPRIA = new Set(["ALMOCO", "JANTAR", "CAFE_DA_MANHA", "LANCHE", "REFEICAO", "HOSPEDAGEM", "ABASTECIMENTO", "MANUTENCAO"]);
+
+/**
+ * Categoria que o fornecedor ja diz (configuracao/fornecedores_recorrentes.json,
+ * "categoria_por_fornecedor"): o primeiro item cuja palavra aparece no fornecedor
+ * do Conta Azul ou no nome lido na nota. Pedido do Yan, 15/12/2026.
+ */
+function categoriaPeloFornecedor(cad, ...nomes) {
+    const textos = nomes.filter(Boolean).map((nome) => ` ${normalizar(nome).replace(/[^a-z0-9]+/g, " ").trim()} `);
+    if (!textos.length) return null;
+    for (const regra of cad.fornecedores?.categoria_por_fornecedor || []) {
+        const bate = (regra.palavras || []).some((palavra) => {
+            const termo = ` ${normalizar(palavra).replace(/[^a-z0-9]+/g, " ").trim()} `;
+            return termo.trim() && textos.some((texto) => texto.includes(termo));
+        });
+        if (!bate) continue;
+        const achada = cadastros.categoriaPorNome(cad, regra.categoria) || (() => {
+            const livre = categoriaLivre(cad, regra.categoria);
+            return livre.nome ? { nome: livre.nome, id: livre.id } : null;
+        })();
+        if (achada) return { nome: achada.nome, id: achada.id };
+    }
+    return null;
+}
+
 /** Categoria indicada por nome livre (regra especial), resolvida no cadastro se possivel. */
 function categoriaLivre(cad, nome, idInformado = null) {
     if (!nome || String(nome).startsWith("PREENCHER_")) return { nome: null, id: null, origem: "regra_especial_sem_categoria" };
@@ -1430,7 +1461,7 @@ function categoriaLivre(cad, nome, idInformado = null) {
 }
 
 module.exports = {
-    montarPrevia, decidirTipo, decidirPessoas, refeicaoPeloHorario, orientacaoVigente,
+    montarPrevia, decidirTipo, categoriaPeloFornecedor, TIPOS_CATEGORIA_PROPRIA, decidirPessoas, refeicaoPeloHorario, orientacaoVigente,
     descricaoAbastecimento, descricaoRefeicao, litrosBr, milharBr, TIPOS, comComplemento, complementoDePagamento, marcarReembolso,
     TIPO_ANEXO_FISCAL, TIPO_ANEXO_OUTROS, conferirLitros, litrosJuntoDoL, LITROS_MAXIMO_GERADOR,
     odometroDaNota, odometroDaLinhaDaPlaca,

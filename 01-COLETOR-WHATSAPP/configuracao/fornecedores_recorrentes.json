@@ -86,5 +86,98 @@
       ]
     }
   ],
-  "_recorrentes_leia_me": "Estabelecimentos que o Conta Azul usa com o nome próprio (planilha de 15/10/2026, 3+ usos). Posto, restaurante e hotel continuam com o fornecedor genérico do tipo."
+  "_recorrentes_leia_me": "Estabelecimentos que o Conta Azul usa com o nome próprio (planilha de 15/10/2026, 3+ usos). Posto, restaurante e hotel continuam com o fornecedor genérico do tipo.",
+  "_categoria_por_fornecedor_leia_me": "Fornecedor que ja diz a categoria (pedido do Yan, 15/12/2026: LAVANDERIA no fornecedor = categoria Lavanderia). Se o fornecedor (o que vai para o Conta Azul ou o nome lido na nota) contem uma das palavras, a categoria e essa — na leitura automatica e na revisao ao trocar o fornecedor. Nao vale para refeicao, hospedagem, abastecimento e manutencao (a categoria vem do tipo/veiculo) nem quando ha regra do operador para material.",
+  "categoria_por_fornecedor": [
+    {
+      "palavras": [
+        "lavanderia"
+      ],
+      "categoria": "Lavanderia"
+    },
+    {
+      "palavras": [
+        "farmacia",
+        "drogaria",
+        "drogasil",
+        "droga raia",
+        "pague menos"
+      ],
+      "categoria": "FARMACIA"
+    },
+    {
+      "palavras": [
+        "estacionamento"
+      ],
+      "categoria": "ESTACIONAMENTO"
+    },
+    {
+      "palavras": [
+        "lavagem de veiculo",
+        "lava jato",
+        "lavajato",
+        "lava rapido",
+        "auto lavagem"
+      ],
+      "categoria": "Lavagem de Veículo"
+    },
+    {
+      "palavras": [
+        "correios"
+      ],
+      "categoria": "Correios"
+    },
+    {
+      "palavras": [
+        "cartorio",
+        "tabelionato"
+      ],
+      "categoria": "Cartório"
+    },
+    {
+      "palavras": [
+        "despachante"
+      ],
+      "categoria": "Despachante"
+    },
+    {
+      "palavras": [
+        "guincho",
+        "reboque"
+      ],
+      "categoria": "Guincho"
+    },
+    {
+      "palavras": [
+        "materiais de campo",
+        "loja de ferragens",
+        "ferragens",
+        "ferragem",
+        "materiais de construcao",
+        "material de construcao",
+        "home center"
+      ],
+      "categoria": "MATERIAL DE CAMPO"
+    },
+    {
+      "palavras": [
+        "mifer"
+      ],
+      "categoria": "MATERIAL DE MANUTENÇÃO"
+    },
+    {
+      "palavras": [
+        "papelaria",
+        "kalunga",
+        "amazon"
+      ],
+      "categoria": "Materiais p/ Escritório"
+    },
+    {
+      "palavras": [
+        "recarga"
+      ],
+      "categoria": "Recarga de Celular"
+    }
+  ]
 }

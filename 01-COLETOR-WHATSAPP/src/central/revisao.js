@@ -143,6 +143,10 @@ function opcoes(cad) {
         pessoas: (cad.pessoas || []).map((pessoa) => ({ id: pessoa.id, nome: pessoa.nome })),
         fornecedores: [...new Set([...(cad.fornecedores?.opcoes || []), ...Object.values(cad.fornecedores?.genericos_por_tipo || {}),
             ...(cad.fornecedores?.recorrentes || []).map((item) => item.nome)])],
+        // Fornecedor que ja diz a categoria: a tela troca a categoria ao escolher o fornecedor.
+        categoria_por_fornecedor: (cad.fornecedores?.categoria_por_fornecedor || []).map((regra) => ({ palavras: regra.palavras || [],
+            categoria: cadastros.categoriaPorNome(cad, regra.categoria)?.nome || regra.categoria })),
+        tipos_categoria_propria: [...require("./regras-vmac").TIPOS_CATEGORIA_PROPRIA],
         tipos_erro: TIPOS_ERRO.map((codigo) => ({ codigo, rotulo: ROTULOS_ERRO[codigo] })),
         informados_pelo_operador: [...INFORMADOS_PELO_OPERADOR],
     };
