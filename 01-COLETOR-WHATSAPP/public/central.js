@@ -761,7 +761,7 @@ function controle(campo, valor, desabilitado) {
         // Campos de lista: caixa com seta e lista agrupada de fundo branco, que aceita digitar e filtra.
         case "tipo": return combo(comum, valor, opcoes.tipos.map((tipo) => ({ valor: tipo.codigo, rotulo: tipo.rotulo })), { livre: false, placeholder: "Escolha ou digite o tipo" });
         case "categoria": return combo(comum, valor, opcoes.categorias.map((c) => ({ valor: c.nome, rotulo: `${c.nome}${c.id ? "" : " · sem ID"}`, grupo: c.grupo })),
-            { livre: true, placeholder: "Escolha ou digite a categoria" });
+            { livre: false, placeholder: "Escolha ou digite a categoria", casar: categoriaPeloTexto });
         case "centro": return combo(comum, valor, opcoes.centros.map((c) => ({ valor: c.nome, busca: c.projeto,
             rotulo: `${c.nome}${c.ativo === false ? " (inativo)" : c.ativo == null ? " (não confirmado)" : ""}${c.id ? "" : " · sem ID"}`,
             grupo: c.ativo === true ? "Projetos ativos" : "Inativos / não confirmados" })).sort((a, b) => Number(b.grupo === "Projetos ativos") - Number(a.grupo === "Projetos ativos")),
@@ -792,7 +792,7 @@ const semAcento = (texto) => String(texto || "").normalize("NFD").replace(/[\u03
  * mostrado "ALMOÇO"). `livre`: o texto digitado vale mesmo fora da lista
  * (categoria, centro, fornecedor); sem `livre`, so vale o que estiver na lista.
  */
-function combo(comum, valor, opcoes, { livre = false, placeholder = "", vazio = "Nada encontrado." } = {}) {
+function combo(comum, valor, opcoes, { livre = false, placeholder = "", vazio = "Nada encontrado.", casar = null } = {}) {
     const achar = (v) => opcoes.find((o) => o.valor === v) || null;
     const inicial = achar(valor);
     const entrada = el("input", { ...comum, value: inicial ? inicial.rotulo : (valor ?? ""), class: "combo-centro", placeholder, autocomplete: "off", role: "combobox", "aria-expanded": "false" });
@@ -838,8 +838,11 @@ function combo(comum, valor, opcoes, { livre = false, placeholder = "", vazio = 
         // Sem "livre": texto que nao e uma opcao volta para o ultimo valor valido.
         if (!livre) {
             const exata = opcoes.find((o) => semAcento(o.rotulo) === semAcento(entrada.value) || semAcento(o.valor) === semAcento(entrada.value));
-            if (exata && exata.valor !== entrada.dataset.valor) entrada.definir(exata.valor);
-            else entrada.value = achar(entrada.dataset.valor)?.rotulo ?? "";
+            // `casar`: texto digitado que nao e igual a uma opcao vira a opcao certa da lista
+            // (ex.: categoria "cafe" -> "Café da manhã"), nunca o texto como foi escrito.
+            const casada = exata?.valor ?? (casar && entrada.value.trim() ? casar(entrada.value) : null);
+            if (casada && achar(casada) && casada !== entrada.dataset.valor) entrada.definir(casada);
+            else entrada.value = achar(entrada.dataset.valor)?.rotulo ?? entrada.dataset.valor ?? "";
         }
     }, 120));
     entrada.addEventListener("keydown", (e) => {
@@ -856,6 +859,57 @@ function combo(comum, valor, opcoes, { livre = false, placeholder = "", vazio = 
         } else if (e.key === "Escape") fechar();
     });
     return entrada;
+}
+
+/**
+ * Palavras do comeco de uma descricao que dizem o tipo da despesa (pedido do Yan,
+ * 15/12/2026: digitou "CAFÉ DA MANHÃ - 5 PESSOAS" e a categoria nao acompanhou).
+ * Ordem importa: o mais especifico primeiro ("cafe da manha" antes de "cafe").
+ */
+const PALAVRAS_DO_TIPO = [
+    ["CAFE_DA_MANHA", ["cafe da manha", "cafe"]],
+    ["ALMOCO", ["almoco"]],
+    ["JANTAR", ["jantar", "janta"]],
+    ["LANCHE", ["lanche"]],
+    ["HOSPEDAGEM", ["hospedagem", "hotel", "pousada", "diaria de hotel"]],
+    ["PEDAGIO", ["pedagio"]],
+    ["ESTACIONAMENTO", ["estacionamento"]],
+    ["AGUA", ["agua"]],
+    ["TRANSPORTE", ["transporte", "uber", "taxi"]],
+    ["MANUTENCAO", ["manutencao"]],
+];
+
+/** Tipo (codigo) pelo comeco do texto, ou null. So tipos que existem nas opcoes. */
+function tipoPeloTexto(texto) {
+    const t = semAcento(texto).replace(/[^a-z0-9]+/g, " ").trim();
+    if (!t) return null;
+    const existentes = new Set((estado.opcoes?.tipos || []).map((tipo) => tipo.codigo));
+    let melhor = null;
+    for (const [codigo, palavras] of PALAVRAS_DO_TIPO) {
+        if (!existentes.has(codigo)) continue;
+        for (const palavra of palavras) {
+            if ((t === palavra || t.startsWith(`${palavra} `)) && (!melhor || palavra.length > melhor.tamanho)) melhor = { codigo, tamanho: palavra.length };
+        }
+    }
+    return melhor?.codigo || null;
+}
+
+/**
+ * Categoria da lista que corresponde ao texto digitado: nome igual (sem acento),
+ * tipo reconhecido pelo texto (a categoria oficial do tipo) ou uma unica categoria
+ * que contem o texto. Nada parecido: null (o campo volta para o valor de antes).
+ */
+function categoriaPeloTexto(texto) {
+    const categorias = estado.opcoes?.categorias || [];
+    const t = semAcento(texto).trim();
+    if (!t) return null;
+    const igual = categorias.find((c) => semAcento(c.nome) === t);
+    if (igual) return igual.nome;
+    const codigo = tipoPeloTexto(texto);
+    const doTipo = codigo && (estado.opcoes?.tipos || []).find((tipo) => tipo.codigo === codigo)?.categoria;
+    if (doTipo && categorias.some((c) => c.nome === doTipo)) return doTipo;
+    const contem = categorias.filter((c) => semAcento(c.nome).includes(t));
+    return contem.length === 1 ? contem[0].nome : null;
 }
 
 const CAMPOS_ABASTECIMENTO = ["litros", "odometro", "placa"];
@@ -980,6 +1034,7 @@ function preencherPeloTipo(campos, detalhe) {
     // podem ficar com o tipo antigo (pedido do Yan, 07/12/2026).
     let automatica = descricaoAutomatica ? descricaoCarregada : null;
     let tipoAnterior = valorDoControle(tipo);
+    let trocaPelaDescricao = false;
     const comecaComRotulo = (texto, codigo) => {
         const rotulo = semAcento(infoTipo(codigo)?.rotulo || "").trim();
         return Boolean(rotulo) && semAcento(texto).trim().startsWith(rotulo);
@@ -1011,10 +1066,13 @@ function preencherPeloTipo(campos, detalhe) {
         const info = infoTipo(valorDoControle(tipo));
         if (!info) return;
         tipoTrocado = true;
+        const veioDaDescricao = trocaPelaDescricao;
+        trocaPelaDescricao = false;
         if (categoria && info.categoria && valorDoControle(categoria) !== info.categoria && typeof categoria.definir === "function") categoria.definir(info.categoria);
         // Quem troca o tipo DIGITA os dados do tipo novo: o programa nao preenche a
         // quantidade de pessoas sozinho (nem do cabecalho do dia, nem a do tipo antigo).
         // Pedido do Yan, 10/12/2026: lanche -> almoco virava "6 pessoas" sozinho.
+        if (veioDaDescricao) { tipoAnterior = valorDoControle(tipo); return; } // o texto digitado fica como esta
         if (pessoas && String(valorDoControle(pessoas)).trim() !== "") {
             if (typeof pessoas.definir === "function") pessoas.definir("");
             else {
@@ -1025,6 +1083,31 @@ function preencherPeloTipo(campos, detalhe) {
         }
         atualizarDescricao({ porTipo: true });
         tipoAnterior = valorDoControle(tipo);
+    });
+    // Descricao digitada pela pessoa ("CAFÉ DA MANHÃ - 5 PESSOAS", "hotel 2 pessoas"):
+    // o Tipo e a Categoria acompanham (categoria da lista, nunca o texto digitado) e o
+    // numero de pessoas escrito vai para o campo Pessoas. Pedido do Yan, 15/12/2026.
+    descricao?.addEventListener("change", (e) => {
+        if (!e.isTrusted) return;
+        const codigo = tipoPeloTexto(descricao.value);
+        const info = codigo && infoTipo(codigo);
+        if (!info) return;
+        if (codigo !== valorDoControle(tipo) && typeof tipo.definir === "function") {
+            trocaPelaDescricao = true;
+            tipo.definir(codigo);
+            trocaPelaDescricao = false;
+        } else if (categoria && info.categoria && valorDoControle(categoria) !== info.categoria && typeof categoria.definir === "function") {
+            categoria.definir(info.categoria);
+        }
+        const qtd = semAcento(descricao.value).match(/(\d+)\s*(?:pessoas?|pax|p\b)/);
+        if (pessoas && qtd && comModeloDePessoas(info) && String(valorDoControle(pessoas)) !== qtd[1]) {
+            if (typeof pessoas.definir === "function") pessoas.definir(qtd[1]);
+            else {
+                pessoas.value = qtd[1];
+                pessoas.dispatchEvent(new Event("input"));
+                pessoas.dispatchEvent(new Event("change"));
+            }
+        }
     });
     for (const campo of [pessoas, litros, odometro, placa]) {
         campo?.addEventListener("input", () => atualizarDescricao());
