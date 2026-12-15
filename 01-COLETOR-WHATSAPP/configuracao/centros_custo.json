@@ -608,7 +608,10 @@
   {
     "nome": "S3 ENG - DER/SP FWD",
     "id": "9f71c744-d957-11f1-9c7e-9353c3a95324",
-    "apelidos": ["S3 ENG - BR/SP FWD", "CTVM - SN - S3 ENG - BR/SP FWD"],
+    "apelidos": [
+      "S3 ENG - BR/SP FWD",
+      "CTVM - SN - S3 ENG - BR/SP FWD"
+    ],
     "codigo": "CTVM - SN"
   },
   {
@@ -638,5 +641,13 @@
     "id": "1a15333a-5f30-11f0-96ab-43030a28fc03",
     "apelidos": [],
     "codigo": "CTVM - LP"
+  },
+  {
+    "nome": "IMTRAFF EPR Litoral Pioneiro",
+    "codigo": "CTVM - SN",
+    "id": "290a8c30-f824-11f1-b60f-fbf04470ed78",
+    "apelidos": [],
+    "origem": "sincronizado_conta_azul",
+    "incluido_em": "2026-12-15"
   }
 ]
