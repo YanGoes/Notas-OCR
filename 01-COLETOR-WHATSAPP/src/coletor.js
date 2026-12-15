@@ -806,6 +806,69 @@ async function relerPdfsDoHistorico({ desde, maxPaginas = 60 } = {}) {
     return relatorio;
 }
 
+// ---------------------------------------------------------------------------
+// Consulta do historico (SOMENTE LEITURA): lista o que foi mandado numa conversa
+// marcada entre duas datas e baixa as fotos/PDFs para dados/consulta-historico,
+// sem criar nota nenhuma na Central. Usado para conferir fatura de cartao contra
+// o que o operador mandou (pedido do Yan, 15/12/2026).
+// ---------------------------------------------------------------------------
+const PASTA_CONSULTA_HISTORICO = path.join(RAIZ, "dados", "consulta-historico");
+
+async function consultarHistorico({ chat, desde, ate, maxPaginas = 40, baixarMidias = true } = {}) {
+    if (!socketAtual || estado.status !== "conectado") throw new Error("Conecte o WhatsApp primeiro.");
+    if (releituraPdf) throw new Error("Já existe uma busca no histórico em andamento.");
+    const desdeMs = Date.parse(desde);
+    const ateMs = ate ? Date.parse(ate) : Date.now();
+    if (!Number.isFinite(desdeMs) || !Number.isFinite(ateMs)) throw new Error("Informe as datas (desde/ate).");
+    if (!gruposPermitidos.has(chat) && ![...ancorasPrivado.values()].some((a) => a.key.remoteJid === chat)) throw new Error("Conversa não marcada.");
+    const pasta = path.join(PASTA_CONSULTA_HISTORICO, limparNome(nomeGrupo(chat)));
+    if (baixarMidias) fs.mkdirSync(pasta, { recursive: true });
+    const relatorio = { conversa: nomeGrupo(chat), desde: new Date(desdeMs).toISOString(), ate: new Date(ateMs).toISOString(), paginas: 0, mensagens: [], parou: null, pasta };
+    releituraPdf = { aguardando: new Map() };
+    try {
+        let ancora = ancoraParaReleitura(chat);
+        if (!ancora) throw new Error("Nenhuma mensagem conhecida dessa conversa para começar.");
+        const vistas = new Set();
+        while (relatorio.paginas < maxPaginas) {
+            const lote = await pedirLoteAntigo(chat, ancora);
+            relatorio.paginas += 1;
+            const novas = lote.filter((m) => m?.key?.id && !vistas.has(m.key.id));
+            if (!novas.length) { relatorio.parou = lote.length ? "sem mensagens novas" : "o celular não devolveu mais mensagens"; break; }
+            novas.forEach((m) => vistas.add(m.key.id));
+            const ordenadas = novas.sort((a, b) => timestampNumero(a.messageTimestamp) - timestampNumero(b.messageTimestamp));
+            for (const m of ordenadas) {
+                const ms = timestampNumero(m.messageTimestamp) * 1000;
+                if (ms < desdeMs || ms > ateMs) continue;
+                const midia = extrairImagem(m.message);
+                const texto = extrairTexto(m.message)?.texto || null;
+                const outro = !midia && !texto ? Object.keys(m.message || {}).filter((k) => k !== "messageContextInfo")[0] || null : null;
+                const item = { quando: new Date(ms).toISOString(), quem: m.key.participant || m.key.remoteJid, de_mim: Boolean(m.key.fromMe), id: m.key.id,
+                    tipo: midia ? (midia.mimetype === "application/pdf" ? "pdf" : "foto") : texto ? "texto" : outro, texto: midia ? (midia.caption || null) : texto,
+                    ja_na_central: midiaJaRegistrada(m.key.id), arquivo: null };
+                if (midia && baixarMidias) {
+                    try {
+                        const buffer = await downloadMediaMessage(m, "buffer", {}, { logger, reuploadRequest: socketAtual.updateMediaMessage });
+                        const ext = midia.mimetype === "application/pdf" ? ".pdf" : midia.mimetype === "image/png" ? ".png" : ".jpg";
+                        item.arquivo = path.join(pasta, `${dataNome(m.messageTimestamp)}_${limparNome(m.key.id).slice(-12)}${ext}`);
+                        fs.writeFileSync(item.arquivo, buffer);
+                    } catch (erro) { item.erro_download = erro?.message || String(erro); }
+                }
+                relatorio.mensagens.push(item);
+            }
+            const velha = ordenadas[0];
+            ancora = { key: { remoteJid: chat, id: velha.key.id, fromMe: Boolean(velha.key.fromMe) }, timestampMs: timestampNumero(velha.messageTimestamp) * 1000 };
+            relatorio.chegou_ate = new Date(ancora.timestampMs).toISOString();
+            if (ancora.timestampMs < desdeMs) { relatorio.parou = "chegou na data inicial"; break; }
+        }
+    } finally {
+        releituraPdf = null;
+    }
+    relatorio.mensagens.sort((a, b) => a.quando.localeCompare(b.quando));
+    if (baixarMidias) fs.writeFileSync(path.join(pasta, "relatorio.json"), JSON.stringify(relatorio, null, 2), "utf8");
+    conexao.registrarLog("consulta_historico", { conversa: relatorio.conversa, mensagens: relatorio.mensagens.length, paginas: relatorio.paginas });
+    return relatorio;
+}
+
 function salvarContatos(ids) {
     config.contatos_permitidos = [...new Set((ids || []).map(String).filter(Boolean))];
     contatosPermitidos = new Set(config.contatos_permitidos);
@@ -1230,7 +1293,7 @@ if (require.main === module) {
 }
 
 module.exports = {
-    iniciar, desconectar, pausarParaReiniciar, listarGrupos, salvarGrupos, salvarContatos, buscarHistoricoPrivado, buscarHistoricoGrupo, relerPdfsDoHistorico, situacaoReleituraPdf: () => ultimaReleituraPdf, solicitarCodigoPareamento, identificarRemetentes, contaConectada,
+    iniciar, desconectar, pausarParaReiniciar, listarGrupos, salvarGrupos, salvarContatos, buscarHistoricoPrivado, buscarHistoricoGrupo, relerPdfsDoHistorico, consultarHistorico, situacaoReleituraPdf: () => ultimaReleituraPdf, solicitarCodigoPareamento, identificarRemetentes, contaConectada,
     obterEstado: () => ({ ...estado }), eventos,
     obterConfiguracao: () => ({
         grupos_permitidos: [...gruposPermitidos],

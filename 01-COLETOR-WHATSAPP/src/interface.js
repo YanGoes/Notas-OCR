@@ -392,6 +392,13 @@ app.post("/api/grupos/:id/historico", async (req, res, next) => {
 });
 // Releitura de PDFs antigos dos grupos/privados marcados (baixa so os PDFs para
 // dados/pdfs-historico, para conferir antes de entrar na Central). Roda em segundo plano.
+// Consulta SOMENTE LEITURA do historico de uma conversa marcada (nao cria notas).
+app.post("/api/whatsapp/consultar-historico", async (req, res, next) => {
+    try {
+        res.json(await whatsapp.consultarHistorico({ chat: String(req.body?.chat || ""), desde: req.body?.desde, ate: req.body?.ate,
+            maxPaginas: Number(req.body?.max_paginas) || undefined, baixarMidias: req.body?.baixar_midias !== false }));
+    } catch (erro) { erro.status = 400; next(erro); }
+});
 app.post("/api/whatsapp/reler-pdfs", (req, res, next) => {
     try {
         const tarefa = whatsapp.relerPdfsDoHistorico({ desde: req.body?.desde, maxPaginas: Number(req.body?.max_paginas) || undefined });
