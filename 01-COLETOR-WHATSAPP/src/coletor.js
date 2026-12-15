@@ -814,6 +814,22 @@ async function relerPdfsDoHistorico({ desde, maxPaginas = 60 } = {}) {
 // ---------------------------------------------------------------------------
 const PASTA_CONSULTA_HISTORICO = path.join(RAIZ, "dados", "consulta-historico");
 
+/** Outras ancoras para a mesma conversa (mais recentes primeiro), nas duas versoes de fromMe. */
+function ancorasReservas(chat, primeira) {
+    let linhas = [];
+    try {
+        linhas = central().db.prepare(`SELECT mensagem_id AS id, enviada_em AS em FROM mensagens WHERE grupo_id = ? AND mensagem_id IS NOT NULL
+            UNION SELECT mensagem_id, recebida_em FROM midias WHERE grupo_id = ? AND mensagem_id IS NOT NULL ORDER BY em DESC LIMIT 6`).all(chat, chat);
+    } catch (_) { /* sem central */ }
+    const lista = [];
+    for (const linha of linhas) {
+        const ts = Date.parse(linha.em);
+        if (!Number.isFinite(ts)) continue;
+        for (const fromMe of [false, true]) lista.push({ key: { remoteJid: chat, id: linha.id, fromMe }, timestampMs: ts });
+    }
+    return lista.filter((a) => !(a.key.id === primeira.key.id && a.key.fromMe === primeira.key.fromMe)).slice(0, 8);
+}
+
 async function consultarHistorico({ chat, desde, ate, maxPaginas = 40, baixarMidias = true } = {}) {
     if (!socketAtual || estado.status !== "conectado") throw new Error("Conecte o WhatsApp primeiro.");
     if (releituraPdf) throw new Error("Já existe uma busca no histórico em andamento.");
@@ -828,9 +844,17 @@ async function consultarHistorico({ chat, desde, ate, maxPaginas = 40, baixarMid
     try {
         let ancora = ancoraParaReleitura(chat);
         if (!ancora) throw new Error("Nenhuma mensagem conhecida dessa conversa para começar.");
+        // O celular so acha a ancora com o "fromMe" certo e se ela ainda existir no aparelho:
+        // sem resposta na 1a pagina, tenta as outras mensagens recentes que a Central conhece
+        // dessa conversa, como minhas e como de outra pessoa.
+        const reservas = ancorasReservas(chat, ancora);
         const vistas = new Set();
         while (relatorio.paginas < maxPaginas) {
-            const lote = await pedirLoteAntigo(chat, ancora);
+            let lote = await pedirLoteAntigo(chat, ancora);
+            while (!lote.length && !vistas.size && reservas.length) {
+                ancora = reservas.shift();
+                lote = await pedirLoteAntigo(chat, ancora, 20000);
+            }
             relatorio.paginas += 1;
             const novas = lote.filter((m) => m?.key?.id && !vistas.has(m.key.id));
             if (!novas.length) { relatorio.parou = lote.length ? "sem mensagens novas" : "o celular não devolveu mais mensagens"; break; }
