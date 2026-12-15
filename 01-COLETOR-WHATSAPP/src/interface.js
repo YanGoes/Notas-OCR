@@ -392,6 +392,10 @@ app.post("/api/grupos/:id/historico", async (req, res, next) => {
 });
 // Releitura de PDFs antigos dos grupos/privados marcados (baixa so os PDFs para
 // dados/pdfs-historico, para conferir antes de entrar na Central). Roda em segundo plano.
+// Conta Azul para o assistente: roda aqui (processo principal) por causa do token.
+app.post("/api/assistente/conta-azul", async (req, res, next) => {
+    try { res.json(await require("./assistente/conta-azul-busca").executar(String(req.body?.acao || ""), req.body?.parametros || {})); } catch (erro) { next(erro); }
+});
 // Consulta SOMENTE LEITURA do historico de uma conversa marcada (nao cria notas).
 app.post("/api/whatsapp/consultar-historico", async (req, res, next) => {
     try {

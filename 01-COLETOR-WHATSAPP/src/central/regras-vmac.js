@@ -514,9 +514,18 @@ function montarPrevia({ ocr = null, legenda = {}, contexto = {}, politica = null
         if (legenda?.data_declarada) campos.data_competencia.sugestao = { valor: legenda.data_declarada, origem: "mensagem" };
     } else {
         const limite = new Date(hoje.getTime() + 2 * 86400000).toISOString().slice(0, 10);
-        if (dataNota > limite) pendencias.push(`Data lida (${dataNota}) está no futuro; provável erro de leitura.`);
         const declarada = legenda?.data_declarada || lote?.data_declarada;
-        if (declarada && declarada !== dataNota) avisos.push(`Data da nota (${dataNota}) difere da data da mensagem (${declarada}); vale a da nota.`);
+        // Mesmo dia e mes, ano diferente: a leitura errou o ANO (ex.: "2026" lido "2016",
+        // recibo do Everson de 19/11/2026). Vale o ano da mensagem (ou do envio).
+        const doEnvio = contexto.momento ? new Date(new Date(contexto.momento).getTime() - 3 * 3600000).toISOString().slice(0, 10) : null;
+        const referencia = declarada || doEnvio;
+        if (referencia && dataNota.slice(4) === referencia.slice(4) && dataNota.slice(0, 4) !== referencia.slice(0, 4)) {
+            campos.data_competencia = { valor: referencia, origem: "nota_com_ano_corrigido" };
+            avisos.push(`Ano lido na nota (${dataNota.slice(0, 4)}) trocado por ${referencia.slice(0, 4)}: dia e mês batem com ${declarada ? "a mensagem" : "o envio"}. Confira.`);
+        } else {
+            if (dataNota > limite) pendencias.push(`Data lida (${dataNota}) está no futuro; provável erro de leitura.`);
+            if (declarada && declarada !== dataNota) avisos.push(`Data da nota (${dataNota}) difere da data da mensagem (${declarada}); vale a da nota.`);
+        }
     }
 
     // Valor: sempre o da nota. Quando a mensagem diz outro valor, confere se

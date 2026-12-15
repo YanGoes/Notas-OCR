@@ -543,7 +543,54 @@ function consultarVeiculos(ctx, { placa, de, ate } = {}) {
 }
 
 const DATA ={ type: "string", description: "Data AAAA-MM-DD" };
+const CONTA_CA = { type: "string", enum: ["oficial", "teste"], description: "conta do Conta Azul; padrão oficial (a empresa real)" };
+const viaCA = (acao) => (_ctx, p) => require("./conta-azul-busca").viaServidor(acao, p);
+/** "AAAA-MM-DD" vira o horario de Brasilia (o dia inteiro conta). */
+const diaBr = (d, hora) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d || "")) ? `${d}T${hora}-03:00` : d);
+/** Grupo/conversa do WhatsApp pelo nome (parte do nome) ou id. */
+async function historicoWhatsapp(_ctx, p = {}) {
+    const porta = Number(process.env.PORT || 3211);
+    const grupos = require(require("path").join(__dirname, "..", "..", "config.json")).nomes_dos_grupos || {};
+    const norm = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    let chat = String(p.conversa || "");
+    if (!chat.includes("@")) {
+        const achados = Object.entries(grupos).filter(([, nome]) => norm(nome).includes(norm(chat)));
+        if (achados.length !== 1) throw new Error(achados.length ? `Mais de uma conversa com "${chat}": ${achados.map(([, n]) => n).join("; ")}` : `Nenhum grupo com "${chat}". Grupos: ${Object.values(grupos).join("; ")}`);
+        chat = achados[0][0];
+    }
+    const r = await fetch(`http://127.0.0.1:${porta}/api/whatsapp/consultar-historico`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat, desde: diaBr(p.desde, "00:00:00"), ate: p.ate ? diaBr(p.ate, "23:59:59") : undefined, baixar_midias: p.baixar_fotos !== false }), signal: AbortSignal.timeout(9 * 60 * 1000) });
+    const dados = await r.json();
+    if (!r.ok) throw new Error(dados.erro || `HTTP ${r.status}`);
+    dados.mensagens = (dados.mensagens || []).map((m) => ({ quando: new Date(m.quando).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }), de_mim: m.de_mim, tipo: m.tipo,
+        texto: m.texto, ja_na_central: m.ja_na_central, arquivo: m.arquivo }));
+    return dados;
+}
+
 const FERRAMENTAS = [
+    { nome: "conta_azul_buscar", grava: false, executar: viaCA("buscar"),
+        descricao: "Procura lançamentos de contas a pagar DIRETO no Conta Azul (oficial por padrão), sem precisar de planilha: período (de/ate; por competência — data da compra — ou vencimento), valor exato ou faixa, texto (descrição/fornecedor/categoria/centro), conta financeira (banco/cartão, ex.: 'Banco do Brasil', 'Nubank', 'Inter'), centro de custo e situação. Cada lançamento vem com id, valor, datas, situação, fornecedor, categoria, centro e conta financeira. Use para 'foi lançado?', 'acha o almoço de 19/11 de ~R$155', 'o que tem no BB em novembro'.",
+        esquema: { type: "object", properties: { conta: CONTA_CA, de: DATA, ate: DATA, por: { type: "string", enum: ["competencia", "vencimento"], description: "padrão competencia (data da compra)" },
+            valor: { type: "number" }, valor_min: { type: "number" }, valor_max: { type: "number" }, texto: { type: "string" }, conta_financeira: { type: "string" },
+            centro: { type: "string" }, situacao: { type: "string", description: "ex.: atrasado, em aberto, recebido (pago)" }, limite: { type: "integer" } } } },
+    { nome: "conta_azul_conciliar", grava: false, executar: viaCA("conciliar"),
+        descricao: "Confere uma lista de compras (fatura de cartão, extrato — leia a planilha/PDF anexado e mande cada linha) contra os lançamentos do Conta Azul: diz quais estão lançados (com conta financeira, situação e centro) e quais NÃO foram encontrados, com lançamentos parecidos como pista. Pagamentos/créditos da fatura (valores negativos, 'PGTO') não entram. Depois, para os não encontrados, procure a nota no WhatsApp do operador com whatsapp_historico e na Central com buscar_despesas.",
+        esquema: { type: "object", properties: { conta: CONTA_CA, itens: { type: "array", items: { type: "object", properties: { data: DATA, valor: { type: "number" }, descricao: { type: "string" } }, required: ["data", "valor"] } },
+            tolerancia_dias: { type: "integer", description: "padrão 3" }, preferir_conta: { type: "string", description: "nome exato da conta financeira da fatura (desempate)" } }, required: ["itens"] } },
+    { nome: "conta_azul_detalhar", grava: false, executar: viaCA("detalhar"),
+        descricao: "Tudo de um lançamento do Conta Azul (pelo id que conta_azul_buscar devolve): rateio, categoria, centro, conta, fornecedor, observação e as outras parcelas do mesmo evento.",
+        esquema: { type: "object", properties: { conta: CONTA_CA, id: { type: "string" } }, required: ["id"] } },
+    { nome: "conta_azul_api", grava: false, executar: viaCA("api"),
+        descricao: "GET livre na API do Conta Azul para o que as outras ferramentas não cobrem (ex.: /v1/pessoas?busca=NOME&pagina=1&tamanho_pagina=20, /v1/conta-financeira?pagina=1&tamanho_pagina=50, /v1/categorias?pagina=1&tamanho_pagina=200, /v1/centro-de-custo?pagina=1&tamanho_pagina=200, /v1/financeiro/eventos-financeiros/contas-a-pagar/buscar?...). Só leitura.",
+        esquema: { type: "object", properties: { conta: CONTA_CA, caminho: { type: "string", description: "começa com /v1/" } }, required: ["caminho"] } },
+    { nome: "conta_azul_alterar", grava: true, executar: (_ctx, p) => require("./conta-azul-busca").alterar(p),
+        resumir: (p) => `Conta Azul ${p.conta === "teste" ? "TESTE" : "OFICIAL"}: ${String(p.metodo || "").toUpperCase()} ${p.caminho}${p.corpo !== undefined ? ` com ${JSON.stringify(p.corpo).slice(0, 300)}` : ""}`,
+        descricao: "SÓ quando a pessoa pedir para mudar algo no Conta Azul que as outras ferramentas não fazem (ex.: criar fornecedor, ajustar um lançamento): POST/PATCH/PUT/DELETE direto na API. Atenção: o PATCH de parcela ignora em silêncio mudança de valor e data (isso só pela tela do Conta Azul). Para lançar notas da Central use preparar_lancamento.",
+        esquema: { type: "object", properties: { conta: CONTA_CA, metodo: { type: "string", enum: ["POST", "PATCH", "PUT", "DELETE"] }, caminho: { type: "string" }, corpo: {} }, required: ["metodo", "caminho"] } },
+    { nome: "whatsapp_historico", grava: false, executar: historicoWhatsapp,
+        descricao: "Lê no WhatsApp (pede ao celular) o que foi mandado num grupo de despesas entre duas datas: textos, legendas, fotos e PDFs, dizendo o que já está na Central. As fotos ficam salvas em dados/consulta-historico (no modo completo dá para abrir com Read). NÃO cria notas. Use para 'o Everson mandou a nota da pousada?', 'o que o Almir mandou dia 19/11'. Pode levar alguns minutos; se o celular não responder, tente de novo.",
+        esquema: { type: "object", properties: { conversa: { type: "string", description: "nome (ou parte) do grupo, ex.: 'Everson'" }, desde: DATA, ate: DATA,
+            baixar_fotos: { type: "boolean", description: "padrão true" } }, required: ["conversa", "desde"] } },
     { nome: "relatorio_gastos", grava: false, executar: relatorioGastos,
         descricao: "Total, quantidade e média de gastos num período, agrupados por operador, centro, categoria, tipo, fornecedor, dia ou mês. Fonte 'central' (notas do WhatsApp desde 11/10/2026) ou 'planilha' (exportação do Conta Azul, meses anteriores).",
         esquema: { type: "object", properties: { de: DATA, ate: DATA, agrupar_por: { type: "string", enum: ["operador", "centro", "categoria", "tipo", "fornecedor", "dia", "mes"] },
