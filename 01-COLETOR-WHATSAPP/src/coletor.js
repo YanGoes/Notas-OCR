@@ -1123,6 +1123,40 @@ async function processar(socket, pacote, opcoes = {}) {
     }
 }
 
+/** Texto novo de uma mensagem editada (texto puro ou legenda de foto/PDF). */
+function textoEditado(message) {
+    const texto = extrairTexto(message)?.texto;
+    if (texto) return texto;
+    const midia = message?.imageMessage || message?.documentMessage || message?.documentWithCaptionMessage?.message?.documentMessage;
+    return String(midia?.caption || "").trim() || null;
+}
+
+async function tratarEdicao(chave, message, timestamp) {
+    try {
+        const idGrupo = String(chave?.remoteJid || "");
+        const idMensagem = String(chave?.id || "");
+        if (!idMensagem || !centralHabilitada()) return;
+        if (idGrupo.endsWith("@g.us")) {
+            if (!gruposPermitidos.has(idGrupo)) return;
+        } else if (!/@(s\.whatsapp\.net|lid)$/.test(idGrupo) || !contatosPermitidos.size) {
+            return;
+        }
+        const texto = textoEditado(message);
+        if (!texto) return;
+        // Comentario ainda esperando a proxima foto: ela ja leva o texto novo.
+        for (const item of comentariosRecentes) if (item.idGrupo === idGrupo && item.idMensagem === idMensagem) item.texto = texto;
+        const { db, cad, orquestrador } = central();
+        const editadaEm = timestamp ? new Date(timestampNumero(timestamp) * 1000).toISOString() : new Date().toISOString();
+        const resultado = orquestrador.editarMensagem(db, cad, { grupoId: idGrupo, mensagemId: idMensagem, texto, editadaEm });
+        if (!resultado.encontrada || !resultado.mudou) return;
+        const avisadas = resultado.avisadas.map((a) => `#${a.id}`).join(", ");
+        console.log(`Central: mensagem editada em '${nomeGrupo(idGrupo)}' -> ${resultado.refeitas.length} nota(s) refeita(s)${avisadas ? `; conferir (ja revisadas): ${avisadas}` : ""}.`);
+        conexao.registrarLog("mensagem_editada", { grupo: nomeGrupo(idGrupo), refeitas: resultado.refeitas, avisadas: resultado.avisadas.map((a) => a.id) });
+    } catch (erro) {
+        console.error("Central: nao consegui aplicar a mensagem editada:", erro?.message || erro);
+    }
+}
+
 let reconectando = false;
 let tentativasReconexao = 0;
 let qrSeguidos = 0;
@@ -1215,6 +1249,14 @@ async function iniciar() {
         const lista = type === "notify" ? messages : type === "append" ? messages.filter(mensagemAtrasadaParaLer) : [];
         if (type === "append" && lista.length) conexao.registrarLog("mensagens_atrasadas", { quantidade: lista.length });
         for (const mensagem of lista) await processar(socket, mensagem);
+    });
+    // Mensagem EDITADA no WhatsApp (ex.: o operador trocou o centro de custo do
+    // cabecalho "Despesas do dia"): a Central passa a usar o texto novo.
+    socket.ev.on("messages.update", async (atualizacoes) => {
+        for (const item of atualizacoes || []) {
+            const editada = item?.update?.message?.editedMessage?.message;
+            if (editada) await tratarEdicao(item.key, editada, item.update.messageTimestamp);
+        }
     });
     // Historico pedido sob demanda (botao "Buscar mensagens anteriores").
     socket.ev.on("messaging-history.set", async ({ messages, syncType, peerDataRequestSessionId }) => {

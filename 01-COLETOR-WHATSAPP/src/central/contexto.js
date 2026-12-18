@@ -119,59 +119,76 @@ function registrarMensagem(db, cad, msg) {
             identificacao.pessoa?.id || null, enviadaEm, msg.texto || null, msg.citadoId || null,
             msg.temMidia ? 1 : 0, interpretacao.intencao, json(interpretacao), agora());
 
-        const dados = interpretacao.dados;
-        const evento = (tipo, extra) => db.prepare(`
-            INSERT INTO eventos_contexto (tipo, grupo_id, remetente_id, autor_pessoa_id, projeto_texto, projeto_chave,
-                cartao, valido_desde, mensagem_ref, status, dados, criado_em)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-            tipo, String(msg.grupoId), String(msg.remetenteId), quemMandou.pessoa?.id || null,
-            extra.projetoTexto || null, extra.projetoChave || null, extra.cartao || null, enviadaEm,
-            Number(mensagemRef), extra.status || "VALIDO", json(extra.dados || null), agora());
+        const loteId = registrarContexto(db, cad, { mensagemRef: Number(mensagemRef), msg, interpretacao, identificacao, quemMandou, enviadaEm });
+        return { mensagemRef: Number(mensagemRef), interpretacao, pessoa: identificacao, loteId, nova: true };
+    });
+}
 
-        let loteId = null;
-        if (interpretacao.intencao === INTENCOES.INICIO_LOTE_DIARIO) {
-            const projeto = dados.projeto_texto ? chaveProjeto(cad, dados.projeto_texto, identificacao.pessoa) : null;
+/**
+ * Contexto que uma mensagem cria (lote do dia, projeto, cartao, atribuicao,
+ * orientacao). Chamado na chegada e de novo quando o operador EDITA a mensagem
+ * no WhatsApp: ai o lote ja existente e atualizado no lugar (loteExistente).
+ */
+function registrarContexto(db, cad, { mensagemRef, msg, interpretacao, identificacao, quemMandou, enviadaEm, loteExistente = null }) {
+    const dados = interpretacao.dados;
+    const evento = (tipo, extra) => db.prepare(`
+        INSERT INTO eventos_contexto (tipo, grupo_id, remetente_id, autor_pessoa_id, projeto_texto, projeto_chave,
+            cartao, valido_desde, mensagem_ref, status, dados, criado_em)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        tipo, String(msg.grupoId), String(msg.remetenteId), quemMandou.pessoa?.id || null,
+        extra.projetoTexto || null, extra.projetoChave || null, extra.cartao || null, enviadaEm,
+        mensagemRef, extra.status || "VALIDO", json(extra.dados || null), agora());
+
+    let loteId = null;
+    if (interpretacao.intencao === INTENCOES.INICIO_LOTE_DIARIO) {
+        const projeto = dados.projeto_texto ? chaveProjeto(cad, dados.projeto_texto, identificacao.pessoa) : null;
+        const valores = [dados.data_declarada, dados.projeto_texto, projeto?.chave || null, dados.pagamento ? json(dados.pagamento) : null,
+            json({ refeicoes_e_tipos: dados.quantidades, itens: dados.itens_citados, pessoas: dados.pessoas, tipos: dados.tipos }),
+            json(dados.observacoes)];
+        if (loteExistente) {
+            // Mensagem editada: o MESMO lote passa a valer com o texto novo (as notas apontam para ele).
+            db.prepare(`UPDATE lotes SET data_declarada = ?, projeto_texto = ?, projeto_chave = ?, cartao = ?, quantidades = ?,
+                observacoes = ? WHERE id = ?`).run(...valores, loteExistente);
+            loteId = Number(loteExistente);
+        } else {
             ({ lastInsertRowid: loteId } = db.prepare(`
                 INSERT INTO lotes (grupo_id, remetente_id, data_declarada, projeto_texto, projeto_chave, cartao,
                     quantidades, observacoes, mensagem_ref, criado_em)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-                String(msg.grupoId), String(msg.remetenteId), dados.data_declarada, dados.projeto_texto,
-                projeto?.chave || null, dados.pagamento ? json(dados.pagamento) : null,
-                json({ refeicoes_e_tipos: dados.quantidades, itens: dados.itens_citados, pessoas: dados.pessoas, tipos: dados.tipos }),
-                json(dados.observacoes), Number(mensagemRef), enviadaEm));
+                String(msg.grupoId), String(msg.remetenteId), ...valores, mensagemRef, enviadaEm));
             loteId = Number(loteId);
-            if (projeto) evento("DEFINICAO_PROJETO", { projetoTexto: dados.projeto_texto, projetoChave: projeto.chave });
-        } else if (interpretacao.intencao === INTENCOES.DEFINICAO_PROJETO) {
-            const projeto = chaveProjeto(cad, dados.projeto_texto, identificacao.pessoa);
-            evento("DEFINICAO_PROJETO", { projetoTexto: dados.projeto_texto, projetoChave: projeto.chave });
-        } else if (interpretacao.intencao === INTENCOES.DEFINICAO_CARTAO_POR_PROJETO) {
-            const projeto = chaveProjeto(cad, dados.projeto_texto, identificacao.pessoa);
-            evento("DEFINICAO_CARTAO_POR_PROJETO", {
-                projetoTexto: dados.projeto_texto, projetoChave: projeto.chave, cartao: dados.pagamento.cartao,
-                // Instrucao de cartao de quem nao tem autoridade fica registrada, mas nao vale.
-                status: interpretacao.autorizada ? "VALIDO" : "SEM_AUTORIDADE",
-                dados: { resolucao_projeto: projeto.resolucao.status },
-            });
-        } else if (interpretacao.intencao === INTENCOES.ATRIBUICAO_OPERADOR) {
-            // Quem nao pode atribuir fica registrado, mas nao vale.
-            evento("ATRIBUICAO_OPERADOR", {
-                status: interpretacao.autorizada ? "VALIDO" : "SEM_AUTORIDADE",
-                dados: { pessoa_id: dados.atribuicao?.pessoa_id || null, encerrar: Boolean(dados.atribuicao?.encerrar), dias: dados.atribuicao?.dias || null },
-            });
-        } else if (interpretacao.intencao === INTENCOES.ORIENTACAO_GERENCIA) {
-            // Vale para o GRUPO (o grupo e do operador), nao so para quem escreveu.
-            const projeto = dados.projeto_texto ? chaveProjeto(cad, dados.projeto_texto, identificacao.pessoa) : null;
-            evento("ORIENTACAO_GERENCIA", {
-                projetoTexto: dados.projeto_texto || null, projetoChave: projeto?.chave || null, cartao: dados.pagamento?.cartao || null,
-                dados: { periodo: dados.periodo || null, citado_id: msg.citadoId || null },
-            });
-        } else if (msg.temMidia && dados.projeto_texto) {
-            // Projeto escrito na legenda de uma foto tambem passa a ser o projeto atual do operador.
-            const projeto = chaveProjeto(cad, dados.projeto_texto, identificacao.pessoa);
-            evento("DEFINICAO_PROJETO", { projetoTexto: dados.projeto_texto, projetoChave: projeto.chave });
         }
-        return { mensagemRef: Number(mensagemRef), interpretacao, pessoa: identificacao, loteId, nova: true };
-    });
+        if (projeto) evento("DEFINICAO_PROJETO", { projetoTexto: dados.projeto_texto, projetoChave: projeto.chave });
+    } else if (interpretacao.intencao === INTENCOES.DEFINICAO_PROJETO) {
+        const projeto = chaveProjeto(cad, dados.projeto_texto, identificacao.pessoa);
+        evento("DEFINICAO_PROJETO", { projetoTexto: dados.projeto_texto, projetoChave: projeto.chave });
+    } else if (interpretacao.intencao === INTENCOES.DEFINICAO_CARTAO_POR_PROJETO) {
+        const projeto = chaveProjeto(cad, dados.projeto_texto, identificacao.pessoa);
+        evento("DEFINICAO_CARTAO_POR_PROJETO", {
+            projetoTexto: dados.projeto_texto, projetoChave: projeto.chave, cartao: dados.pagamento.cartao,
+            // Instrucao de cartao de quem nao tem autoridade fica registrada, mas nao vale.
+            status: interpretacao.autorizada ? "VALIDO" : "SEM_AUTORIDADE",
+            dados: { resolucao_projeto: projeto.resolucao.status },
+        });
+    } else if (interpretacao.intencao === INTENCOES.ATRIBUICAO_OPERADOR) {
+        // Quem nao pode atribuir fica registrado, mas nao vale.
+        evento("ATRIBUICAO_OPERADOR", {
+            status: interpretacao.autorizada ? "VALIDO" : "SEM_AUTORIDADE",
+            dados: { pessoa_id: dados.atribuicao?.pessoa_id || null, encerrar: Boolean(dados.atribuicao?.encerrar), dias: dados.atribuicao?.dias || null },
+        });
+    } else if (interpretacao.intencao === INTENCOES.ORIENTACAO_GERENCIA) {
+        // Vale para o GRUPO (o grupo e do operador), nao so para quem escreveu.
+        const projeto = dados.projeto_texto ? chaveProjeto(cad, dados.projeto_texto, identificacao.pessoa) : null;
+        evento("ORIENTACAO_GERENCIA", {
+            projetoTexto: dados.projeto_texto || null, projetoChave: projeto?.chave || null, cartao: dados.pagamento?.cartao || null,
+            dados: { periodo: dados.periodo || null, citado_id: msg.citadoId || null },
+        });
+    } else if (msg.temMidia && dados.projeto_texto) {
+        // Projeto escrito na legenda de uma foto tambem passa a ser o projeto atual do operador.
+        const projeto = chaveProjeto(cad, dados.projeto_texto, identificacao.pessoa);
+        evento("DEFINICAO_PROJETO", { projetoTexto: dados.projeto_texto, projetoChave: projeto.chave });
+    }
+    return loteId;
 }
 
 /**
@@ -246,4 +263,4 @@ function vincularRemetente(db, whatsappId, pessoaId, origem = "confirmacao_human
         AND json_extract(COALESCE(interpretacao, '{}'), '$.atribuicao.pessoa_id') IS NULL`).run(String(pessoaId), String(whatsappId));
 }
 
-module.exports = { registrarMensagem, contextoPara, politicaCartao, vincularRemetente, chaveProjeto, identificar, identificacaoDaMensagem, atribuicaoVigente, contextoDaPessoa, HORAS_ATRIBUICAO };
+module.exports = { registrarMensagem, registrarContexto, contextoPara, politicaCartao, vincularRemetente, chaveProjeto, identificar, identificacaoDaMensagem, atribuicaoVigente, contextoDaPessoa, HORAS_ATRIBUICAO };

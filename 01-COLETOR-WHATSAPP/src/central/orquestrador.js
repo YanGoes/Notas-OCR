@@ -188,6 +188,8 @@ function processarFoto(db, cad, { arquivo, sha256, meta = {}, brutoAzure = null,
     const grupoId = String(meta.id_grupo || "manual");
     const remetenteId = String(meta.remetente || "desconhecido");
     const momento = momentoDaMeta(meta);
+    // A legenda veio de um texto que o operador editou depois no WhatsApp: vale o texto novo.
+    meta = { ...meta, legenda: legendaVigente(db, { grupoId, remetenteId, momento, legenda: meta.legenda }) };
     const registro = contexto.registrarMensagem(db, cad, {
         grupoId, mensagemId: String(meta.id_mensagem || `arquivo:${arquivo}`), remetenteId,
         remetenteNome: meta.remetente_nome || null, enviadaEm: momento, texto: meta.legenda || "", temMidia: true,
@@ -393,4 +395,105 @@ function regenerarPrevia(db, cad, despesaId, { regras = {}, hoje = new Date() } 
     return lerDespesa(db, despesaId);
 }
 
-module.exports = { processarFoto, processarMensagemTexto, lerDespesa, regenerarPrevia, registrarHistorico, momentoDaMeta, ESTADOS_REGERAVEIS };
+// Um texto mandado ate 10 min antes (ou depois) da foto pode ter virado a legenda dela no coletor.
+const JANELA_LEGENDA_MS = 10 * 60 * 1000;
+const curto = (texto) => { const t = String(texto || "").replace(/\s+/g, " ").trim(); return t.length > 90 ? `${t.slice(0, 87)}...` : t; };
+
+/**
+ * Legenda que vale para uma foto: se ela e o texto ANTIGO de uma mensagem que o
+ * operador editou no WhatsApp (o coletor juntou o texto a foto antes da edicao
+ * chegar), devolve o texto novo.
+ */
+function legendaVigente(db, { grupoId, remetenteId, momento, legenda }) {
+    const texto = String(legenda || "").trim();
+    if (!texto) return legenda;
+    const ms = new Date(momento).getTime();
+    const editadas = db.prepare(`SELECT texto, interpretacao FROM mensagens WHERE grupo_id = ? AND remetente_id = ? AND tem_midia = 0
+        AND enviada_em >= ? AND enviada_em <= ? AND json_extract(COALESCE(interpretacao, '{}'), '$.edicoes') IS NOT NULL
+        ORDER BY enviada_em DESC`).all(String(grupoId), String(remetenteId),
+        new Date(ms - JANELA_LEGENDA_MS).toISOString(), new Date(ms + JANELA_LEGENDA_MS).toISOString());
+    const editada = editadas.find((m) => (lerJson(m.interpretacao, {}).edicoes || []).some((e) => String(e.texto_anterior || "").trim() === texto));
+    return editada ? editada.texto : legenda;
+}
+
+/**
+ * O operador EDITOU uma mensagem no WhatsApp (ex.: trocou "adm" por "fwd Dutra"
+ * no cabecalho "Despesas do dia"). Ela passa a valer com o texto novo:
+ *   - o lote do dia e o projeto que ela criou sao refeitos (mesma data/hora);
+ *   - as fotos que herdaram esse texto como legenda tambem mudam;
+ *   - as notas desse trecho (ate o proximo cabecalho/projeto do operador) em
+ *     revisao e sem correcao humana sao regeradas;
+ *   - nota ja aprovada ou corrigida por pessoa NAO e mexida: ganha aviso (e
+ *     pendencia, se ainda estiver em revisao) para conferir.
+ */
+function editarMensagem(db, cad, { grupoId, mensagemId, texto, editadaEm = null }, { regras = {}, hoje = new Date() } = {}) {
+    const original = db.prepare("SELECT * FROM mensagens WHERE grupo_id = ? AND mensagem_id = ?").get(String(grupoId), String(mensagemId));
+    if (!original) return { encontrada: false };
+    const novo = String(texto || "").trim();
+    const antigo = String(original.texto || "").trim();
+    if (!novo || novo === antigo) return { encontrada: true, mudou: false };
+    const quando = new Date(editadaEm || Date.now()).toISOString();
+    const inicio = new Date(original.enviada_em).getTime();
+    const herdeiras = original.tem_midia || !antigo ? [] : db.prepare(`
+        SELECT * FROM mensagens WHERE grupo_id = ? AND remetente_id = ? AND tem_midia = 1 AND id <> ? AND TRIM(texto) = ?
+          AND enviada_em >= ? AND enviada_em <= ?`).all(original.grupo_id, original.remetente_id, original.id, antigo,
+        new Date(inicio - JANELA_LEGENDA_MS).toISOString(), new Date(inicio + JANELA_LEGENDA_MS).toISOString());
+    const alteradas = [original, ...herdeiras];
+    const idsAlteradas = alteradas.map((m) => m.id);
+
+    transacao(db, () => {
+        for (const m of alteradas) {
+            const anterior = lerJson(m.interpretacao, {});
+            const quemMandou = contexto.identificar(db, cad, m.remetente_id, m.remetente_nome);
+            const identificacao = contexto.identificacaoDaMensagem(db, cad, m);
+            const interpretacao = interpretar(cad, { texto: novo, temMidia: Boolean(m.tem_midia),
+                pessoa: anterior.atribuicao ? quemMandou.pessoa : identificacao.pessoa, nomeRemetente: m.remetente_nome, referencia: m.enviada_em });
+            if (anterior.atribuicao) interpretacao.atribuicao = anterior.atribuicao;
+            interpretacao.edicoes = [...(anterior.edicoes || []), { texto_anterior: m.texto, em: quando }];
+            db.prepare("UPDATE mensagens SET texto = ?, intencao = ?, interpretacao = ? WHERE id = ?").run(novo, interpretacao.intencao, json(interpretacao), m.id);
+            if (m.tem_midia) db.prepare("UPDATE midias SET legenda = ? WHERE grupo_id = ? AND mensagem_id = ?").run(novo, m.grupo_id, m.mensagem_id);
+            // O contexto do texto antigo deixa de valer; o do novo entra com a mesma data.
+            db.prepare("UPDATE eventos_contexto SET status = 'EDITADA' WHERE mensagem_ref = ?").run(m.id);
+            const lote = db.prepare("SELECT id FROM lotes WHERE mensagem_ref = ?").get(m.id);
+            const msg = { grupoId: m.grupo_id, remetenteId: m.remetente_id, texto: novo, citadoId: m.citado_id, temMidia: Boolean(m.tem_midia) };
+            const loteId = contexto.registrarContexto(db, cad, { mensagemRef: m.id, msg, interpretacao, identificacao, quemMandou,
+                enviadaEm: m.enviada_em, loteExistente: lote?.id || null });
+            if (lote && !loteId) {
+                // Deixou de ser cabecalho do dia: o lote sai e as notas ficam sem ele.
+                db.prepare("UPDATE despesas SET lote_id = NULL WHERE lote_id = ?").run(lote.id);
+                db.prepare("UPDATE midias SET lote_id = NULL WHERE lote_id = ?").run(lote.id);
+                db.prepare("DELETE FROM lotes WHERE id = ?").run(lote.id);
+            }
+        }
+    });
+
+    // Trecho afetado: da mensagem editada ate o proximo cabecalho/projeto do operador (no maximo 7 dias).
+    const fora = idsAlteradas.map(() => "?").join(",");
+    const params = [original.grupo_id, original.remetente_id, original.enviada_em, ...idsAlteradas];
+    const proximoProjeto = db.prepare(`SELECT MIN(valido_desde) AS em FROM eventos_contexto WHERE tipo = 'DEFINICAO_PROJETO' AND status = 'VALIDO'
+        AND grupo_id = ? AND remetente_id = ? AND valido_desde > ? AND mensagem_ref NOT IN (${fora})`).get(...params).em;
+    const proximoLote = db.prepare(`SELECT MIN(criado_em) AS em FROM lotes WHERE grupo_id = ? AND remetente_id = ? AND criado_em > ?
+        AND mensagem_ref NOT IN (${fora})`).get(...params).em;
+    const limite = [proximoProjeto, proximoLote, new Date(inicio + 7 * 24 * 3600 * 1000).toISOString()].filter(Boolean).sort()[0];
+    const ids = new Set(db.prepare(`SELECT d.id FROM despesas d JOIN mensagens m ON m.id = d.mensagem_ref
+        WHERE m.grupo_id = ? AND m.remetente_id = ? AND m.enviada_em >= ? AND m.enviada_em < ?`)
+        .all(original.grupo_id, original.remetente_id, original.enviada_em, limite).map((l) => l.id));
+    for (const m of alteradas) for (const l of db.prepare("SELECT id FROM despesas WHERE mensagem_ref = ?").all(m.id)) ids.add(l.id);
+
+    const aviso = `O operador editou a mensagem no WhatsApp depois desta nota: "${curto(antigo)}" virou "${curto(novo)}". Confira data, centro de custo e cartão.`;
+    const refeitas = [];
+    const avisadas = [];
+    for (const id of [...ids].sort((a, b) => a - b)) {
+        const despesa = lerDespesa(db, id);
+        if (!despesa || ["DESCARTADO", "BLOQUEADO_DUPLICADO"].includes(despesa.estado)) continue;
+        try { regenerarPrevia(db, cad, id, { regras, hoje }); refeitas.push(id); continue; } catch (_) { /* aprovada ou corrigida por pessoa */ }
+        const emRevisao = ESTADOS_REGERAVEIS.includes(despesa.estado);
+        db.prepare("UPDATE despesas SET avisos = ?, pendencias = ?, atualizado_em = ? WHERE id = ?").run(
+            json([...despesa.avisos.filter((a) => a !== aviso), aviso]),
+            json(emRevisao ? [...despesa.pendencias.filter((p) => p !== aviso), aviso] : despesa.pendencias), agora(), id);
+        avisadas.push({ id, estado: despesa.estado });
+    }
+    return { encontrada: true, mudou: true, mensagens: idsAlteradas, refeitas, avisadas };
+}
+
+module.exports = { processarFoto, editarMensagem, legendaVigente, processarMensagemTexto, lerDespesa, regenerarPrevia, registrarHistorico, momentoDaMeta, ESTADOS_REGERAVEIS };
