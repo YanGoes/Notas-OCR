@@ -21,6 +21,7 @@
     <p class="faixa-segura"><b>Modo treino.</b> Aprovar valida a prévia e gera exemplo para a IA; a foto da nota aprovada é copiada para o Drive. Nada é lançado no Conta Azul oficial.</p>
     <div id="statusColeta" class="status-coleta oculto" role="alert"></div>
     <div id="aviso" class="aviso oculto" role="status"></div>
+    <section id="avisoAzure" class="aviso-azure oculto" role="status" aria-label="Limite do Azure"></section>
     <section id="avisosGerencia" class="avisos-gerencia oculto" aria-label="Mudanças avisadas pela gerência"></section>
     <section id="remetentes" class="remetentes oculto"></section>
     <!-- Esteira: cada nota fica numa etapa so e anda para a direita ate ser lancada no Conta Azul oficial. -->
@@ -38,7 +39,7 @@
       <button role="tab" data-aba="centros" aria-selected="false" class="aba-secundaria">Centros de custo</button>
     </nav>
     <div class="busca-notas">
-      <input id="buscaNotas" type="search" autocomplete="off" placeholder="🔎 Buscar nota em todas as etapas: valor (ex.: 150,00), fornecedor, operador, centro ou nº (#123)" aria-label="Buscar nota em todas as etapas">
+      <input id="buscaNotas" type="search" autocomplete="off" placeholder="🔎 Buscar nota em todas as etapas: valor (ex.: 150,00), fornecedor, operador, centro, nº (#123) ou &quot;sem leitura&quot;" aria-label="Buscar nota em todas as etapas">
       <span id="buscaResumo" class="resumo-periodo oculto"></span>
     </div>
     <nav id="filtroOperador" class="operadores" aria-label="Filtrar por operador"></nav>

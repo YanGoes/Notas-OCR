@@ -44,6 +44,23 @@ function situacaoAzure() {
     } catch (_) { return require("../cota-azure").situacao(); }
 }
 
+/**
+ * Aviso de cota do Azure para o topo da Central: uso do mes, o que acontece com
+ * as fotos (modo manual = viram nota sem leitura; esperar = ficam na fila),
+ * fotos na fila e notas sem leitura ainda abertas.
+ */
+function avisoCotaAzure(banco) {
+    let config = {};
+    try { config = JSON.parse(fs.readFileSync(path.join(RAIZ, "config.json"), "utf8")); } catch (_) { /* padrao */ }
+    const cota = situacaoAzure();
+    const modo = String(config.pipeline?.quando_cota_azure_acabar || "manual").toLowerCase() === "esperar" ? "esperar" : "manual";
+    let fila = 0;
+    try { fila = fs.readdirSync(path.join(RAIZ, "dados", "entrada")).filter((n) => /\.(jpe?g|png|bmp|pdf)$/i.test(n)).length; } catch (_) { /* sem pasta */ }
+    const semLeitura = banco.prepare(`SELECT COUNT(*) AS n FROM despesas d WHERE d.midia_id IS NOT NULL AND d.documento_id IS NULL
+        AND d.estado IN ('AGUARDANDO_REVISAO', 'CLASSIFICADO')`).get().n;
+    return { ...cota, modo, fila, sem_leitura_abertas: semLeitura };
+}
+
 /** Ultima medicao da versao atual contra as notas aprovadas (ferramentas/medir-contra-aprovadas.js). */
 function resumoMaturidade() {
     const arquivo = path.join(RAIZ, "dados", "aprendizado", "medicao-aprovadas.json");
@@ -235,6 +252,7 @@ function criarRotas({ db = banco, cad = () => cadastros.carregar(), identificarR
         Array.isArray(req.body?.regras) ? req.body.regras : [], String(req.body?.autor || "?"), { regenerar: regerarUma, opcoes: { regras: regras() } })));
     rotas.post("/regras-operador/reclassificar", responder(() => aprender.reclassificar(db(), cad(), { regenerar: regerarUma, opcoes: { regras: regras() } })));
     const avisosGerencia = require("./avisos-gerencia");
+    rotas.get("/cota-azure", responder(() => avisoCotaAzure(db())));
     rotas.get("/avisos-gerencia", responder(() => avisosGerencia.pendentes(db(), cad())));
     rotas.post("/avisos-gerencia/ler-agora", async (req, res, next) => {
         try { res.json(await avisosGerencia.lerAgora(db(), cad(), { perguntar: require("../assistente/assinatura").perguntar, origem: String(req.body?.origem || "botao") })); } catch (erro) { next(erro); }

@@ -796,6 +796,8 @@ function buscar(db, texto, { empresaOficial = null, limite = 200 } = {}) {
     const numeroNota = /^#?\d+$/.test(termo) ? Number(termo.replace("#", "")) : null;
     const valor = valorDaBusca(termo);
     const como = `%${termo.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    // "sem leitura": notas com foto que o Azure nao leu (cota do mes acabou ou leitura falhou).
+    const semLeitura = /^sem leitura$/.test(termo) ? 1 : 0;
     const etapa = etapaEnvioSql(empresaOficial);
     const texto_ = (expr) => `lower(COALESCE(${expr}, '')) LIKE ? ESCAPE '\\'`;
     const linhas = db.prepare(`
@@ -806,8 +808,9 @@ function buscar(db, texto, { empresaOficial = null, limite = 200 } = {}) {
         WHERE ${texto_("json_extract(d.campos, '$.fornecedor.valor')")} OR ${texto_("json_extract(d.campos, '$.descricao.valor')")}
             OR ${texto_("msg.remetente_nome")} OR ${texto_("json_extract(d.campos, '$.remetente.valor')")} OR ${texto_("json_extract(d.campos, '$.centro_custo.nome')")}
             OR d.id = ? OR ABS(COALESCE(json_extract(d.campos, '$.valor.valor'), -1) - ?) < 0.005
+            OR (? = 1 AND d.midia_id IS NOT NULL AND d.documento_id IS NULL AND d.estado NOT IN ('DESCARTADO', 'BLOQUEADO_DUPLICADO'))
         ORDER BY COALESCE(m.recebida_em, d.criado_em) DESC, d.id DESC LIMIT ?`)
-        .all(como, como, como, como, como, numeroNota ?? -1, valor ?? -1e9, limite);
+        .all(como, como, como, como, como, numeroNota ?? -1, valor ?? -1e9, semLeitura, limite);
     return linhas.map((linha) => ({ ...resumo(linha), aba: abaDaNota(linha.estado, linha.simulada, linha.etapa_envio) }));
 }
 

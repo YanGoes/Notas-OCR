@@ -223,7 +223,8 @@ function processarFoto(db, cad, { arquivo, sha256, meta = {}, brutoAzure = null,
         if (!brutoAzure) {
             const legendaCompleta = legendaDaNota(null);
             const previa = comAvisoAtribuicao(comAvisosDoBloco(montarPrevia({ ...base, legenda: legendaCompleta, ocr: { erro_leitura: erroLeitura } }), legendaCompleta), cad, registro.pessoa);
-            previa.pendencias.unshift(`Leitura automática falhou${erroLeitura ? `: ${erroLeitura}` : ""}. Leia a imagem manualmente.`);
+            previa.pendencias.unshift(/^Limite do Azure/.test(String(erroLeitura || "")) ? `${erroLeitura}.`
+                : `Leitura automática falhou${erroLeitura ? `: ${erroLeitura}` : ""}. Leia a imagem manualmente.`);
             const id = inserirDespesa(db, { midiaId, mensagemRef: registro.mensagemRef, loteId: ctx.lote?.id, previa, estado: "AGUARDANDO_REVISAO" });
             return { midiaId, repetida: false, despesas: [id] };
         }

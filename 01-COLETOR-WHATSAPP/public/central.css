@@ -156,6 +156,11 @@ details.leitura pre { max-height: 280px; overflow: auto; font-size: 12px; white-
 .chip-operador.aprovar-lista { background: var(--success-soft); border-color: var(--success); color: var(--success); }
 .chip-operador.aprovar-lista:disabled { opacity: .6; cursor: wait; }
 /* Avisos da gerencia (mudanca de projeto/cartao) */
+.aviso-azure { border: 2px solid #d97706; border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; background: #fff7e6; color: #7a4a00; display: grid; gap: 6px; font-size: 14px; }
+.aviso-azure.esgotado { border-color: #c2410c; background: #fff1e8; color: #7c2d12; }
+.aviso-azure .acoes { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+[data-theme="dark"] .aviso-azure { background: #3a2a10; color: #fde7c2; }
+[data-theme="dark"] .aviso-azure.esgotado { background: #3d1d10; color: #ffd9c7; }
 .avisos-gerencia { display: grid; gap: 8px; margin: 0 0 12px; }
 .aviso-gerencia { border: 2px solid var(--brand); border-radius: 10px; padding: 10px 12px; background: var(--brand-soft, #eef4ff); display: grid; gap: 6px; font-size: 14px; }
 .aviso-gerencia q { font-style: italic; }

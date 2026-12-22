@@ -157,7 +157,9 @@ function registrarDuplicidade(indicePath, mensagemId, hash, fiscal) {
     } };
 }
 
-async function processar(imagem, opcoes, aoProcessar) {
+const MOTIVO_SEM_COTA = "Limite do Azure do mês acabou: a foto não foi lida. Preencha valor, data, fornecedor e tipo olhando a imagem";
+
+async function processar(imagem, opcoes, aoProcessar, { semAzure = false } = {}) {
     const base = imagem.replace(/\.[^.]+$/, "");
     const meta = lerJson(`${base}.json`, {});
     const operadorLegenda = interpretarLegenda(meta.legenda || "");
@@ -166,6 +168,9 @@ async function processar(imagem, opcoes, aoProcessar) {
     const operador = centroContexto.operador;
     let ocrCompleto;
     try {
+        // Cota do mes esgotada (modo "manual"): a nota nasce sem leitura, com a
+        // foto anexada, para ser preenchida a mao na Central e seguir o fluxo normal.
+        if (semAzure) throw new Error(MOTIVO_SEM_COTA);
         ocrCompleto = await analisarDocumento(imagem, Number(opcoes.timeout_azure_segundos || 180));
         cotaAzure.registrar(ocrCompleto?.resposta_bruta?.analyzeResult?.pages?.length || 1, { limite: limiteAzure(opcoes) });
     } catch (erro) {
@@ -252,10 +257,15 @@ async function processar(imagem, opcoes, aoProcessar) {
 const limiteAzure = (opcoes) => (opcoes?.limite_paginas_azure_mes ?? cotaAzure.LIMITE_PADRAO);
 let ultimoAvisoCota = null;
 
-function avisarCotaEsgotada(cota, naFila) {
+/** O que fazer com as fotos quando a cota do mes acaba: "manual" (padrao) ou "esperar". */
+const modoSemCota = (opcoes) => (String(opcoes?.quando_cota_azure_acabar || "manual").toLowerCase() === "esperar" ? "esperar" : "manual");
+
+function avisarCotaEsgotada(cota, naFila, modo = "esperar") {
     if (ultimoAvisoCota === cota.mes) return;
     ultimoAvisoCota = cota.mes;
-    const texto = `Limite do Azure deste mês atingido (${cota.paginas} de ${cota.limite} páginas). ${naFila} foto(s) ficam esperando e serão lidas quando o mês virar.`;
+    const texto = modo === "manual"
+        ? `Limite do Azure deste mês atingido (${cota.paginas} de ${cota.limite} páginas). As fotos continuam virando nota na Central, mas sem leitura: preencha valor, data, fornecedor e tipo à mão em "Para revisar".`
+        : `Limite do Azure deste mês atingido (${cota.paginas} de ${cota.limite} páginas). ${naFila} foto(s) ficam esperando e serão lidas quando o mês virar.`;
     console.warn(`Pipeline: ${texto}`);
     try { require("./notificacoes").registrar({ titulo: "Leitura de notas pausada (limite do Azure)", texto, nivel: "atencao" }); } catch (_) { /* painel sem avisos */ }
 }
@@ -280,12 +290,13 @@ async function processarPendentes(pastaEntrada, opcoes, aoProcessar) {
         for (const nome of arquivos) {
             // Plano gratuito do Azure: perto do limite do mes, a foto espera na fila.
             const cota = cotaAzure.situacao({ limite: limiteAzure(opcoes) });
-            if (!cota.disponivel) {
-                avisarCotaEsgotada(cota, arquivos.length);
-                break;
+            const semAzure = !cota.disponivel;
+            if (semAzure) {
+                avisarCotaEsgotada(cota, arquivos.length, modoSemCota(opcoes));
+                if (modoSemCota(opcoes) === "esperar") break;
             }
             const imagem = path.join(pastaEntrada, nome);
-            try { await processar(imagem, opcoes, aoProcessar); }
+            try { await processar(imagem, opcoes, aoProcessar, { semAzure }); }
             catch (erro) {
                 console.error(`Pipeline: erro em ${nome}: ${erro.message}`);
                 const temporario = /429|temporariamente|Tempo limite|nao configurado|timeout|aborted|fetch failed|ECONN|ENOTFOUND/i.test(erro.message);
@@ -329,4 +340,4 @@ function iniciarPipeline(pastaEntrada, opcoes, aoProcessar) {
     }
 }
 
-module.exports = { iniciarPipeline, processarPendentes, processar, aplicarCentroCustoPadrao, centroCustoDoTextoLivre, resolverFormaPagamento };
+module.exports = { iniciarPipeline, processarPendentes, processar, modoSemCota, MOTIVO_SEM_COTA, aplicarCentroCustoPadrao, centroCustoDoTextoLivre, resolverFormaPagamento };

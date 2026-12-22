@@ -94,6 +94,37 @@ async function carregarAvisosGerencia() {
     }));
 }
 
+/** Faixa no topo quando a cota mensal do Azure acaba (confere a cada 2 min). */
+async function carregarAvisoAzure() {
+    const caixa = $("#avisoAzure");
+    let c;
+    try { c = await api("/cota-azure"); } catch (_) { return; }
+    const [ano, mes] = String(c.mes || "").split("-").map(Number);
+    const volta = ano ? `01/${String(mes === 12 ? 1 : mes + 1).padStart(2, "0")}/${mes === 12 ? ano + 1 : ano}` : "o próximo mês";
+    if (c.disponivel) {
+        const perto = c.limite && c.restantes <= 30;
+        caixa.classList.toggle("oculto", !perto);
+        caixa.classList.remove("esgotado");
+        if (perto) caixa.replaceChildren(el("b", {}, `⚠️ Azure quase no limite: ${c.paginas} de ${c.limite} páginas neste mês (sobram ${c.restantes}).`),
+            " Quando acabar, as fotos continuam virando nota, mas sem leitura automática.");
+        return;
+    }
+    caixa.classList.remove("oculto");
+    caixa.classList.add("esgotado");
+    const verNotas = el("button", { type: "button", class: "primary", onclick: () => {
+        const campo = $("#buscaNotas"); campo.value = "sem leitura"; campo.dispatchEvent(new Event("input", { bubbles: true }));
+    } }, "Ver notas sem leitura");
+    caixa.replaceChildren(
+        el("div", {}, el("b", {}, `🚫 Limite do Azure acabou: ${c.paginas} de ${c.limite} páginas lidas neste mês. Volta a ler sozinho em ${volta}.`)),
+        c.modo === "manual"
+            ? el("div", {}, "As fotos do WhatsApp e do envio manual continuam virando nota, ", el("b", {}, "com a foto anexada, mas sem leitura"),
+                ": abra a nota em “Para revisar”, preencha valor, data, fornecedor e tipo olhando a imagem, aprove e envie ao Conta Azul como sempre.")
+            : el("div", {}, `As fotos ficam esperando na fila até a leitura voltar (${c.fila} na fila).`),
+        c.sem_leitura_abertas || c.fila ? el("div", { class: "acoes" },
+            el("span", {}, [c.sem_leitura_abertas ? `${c.sem_leitura_abertas} nota(s) sem leitura esperando preenchimento` : "", c.fila ? `${c.fila} foto(s) na fila` : ""].filter(Boolean).join(" · ") + "."),
+            c.sem_leitura_abertas ? verNotas : null) : null);
+}
+
 function vigiarColeta() {
     const faixa = document.getElementById("statusColeta");
     const mostrar = (texto, parada) => {
@@ -444,7 +475,7 @@ async function abrirUploadManual() {
         el("div", { class: "janela", role: "dialog", "aria-label": "Enviar nota que não chegou" },
             el("div", { class: "janela-topo" }, el("b", {}, "📎 Enviar nota que não chegou pelo WhatsApp"), el("button", { type: "button", class: "ghost", onclick: fecharJanela }, "✕")),
             el("div", { class: "janela-corpo" },
-                el("p", { class: "origem" }, "Use só quando a foto não chegou pelo WhatsApp de jeito nenhum (ex.: a conexão caiu, ou o operador só tem a foto salva). Ela entra no mesmo fluxo de sempre: leitura do Azure, revisão e aprovação."),
+                el("p", { class: "origem" }, "Use só quando a foto não chegou pelo WhatsApp de jeito nenhum (ex.: a conexão caiu, ou o operador só tem a foto salva). Ela entra no mesmo fluxo de sempre: leitura do Azure, revisão e aprovação. Se o limite do Azure do mês tiver acabado, a nota aparece em “Para revisar” com a foto, mas sem leitura: preencha os campos à mão."),
                 el("div", { class: "campo-arquivo" }, el("span", {}, "Foto ou PDF da nota"), zona, arquivo),
                 el("label", {}, el("span", {}, "De quem é"), quem),
                 el("label", {}, el("span", {}, "Legenda / comentário (opcional)"), legenda),
@@ -2009,6 +2040,8 @@ async function iniciar() {
     campoBusca.addEventListener("keydown", (evento) => { if (evento.key === "Escape") { campoBusca.value = ""; clearTimeout(buscaTimer); aplicarBusca(); } });
     vigiarColeta();
     carregarAvisosGerencia();
+    carregarAvisoAzure();
+    setInterval(carregarAvisoAzure, 120000);
     setInterval(carregarAvisosGerencia, 60000);
     // A lista so carregava uma vez, ao abrir a pagina: uma nota ja processada
     // so aparecia depois de um F5 manual. Atualiza sozinha, sem mexer no
