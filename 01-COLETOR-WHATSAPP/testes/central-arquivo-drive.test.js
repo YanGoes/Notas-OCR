@@ -129,3 +129,22 @@ test("link da foto: so com a copia no Drive e o ID definitivo", () => {
     assert.match(drive.linkDaFoto(c.db, a.midiaId, { config: c.config, lerId: () => idDefinitivo }).motivo, /não está mais na pasta/);
     assert.match(drive.linkDaFoto(c.db, a.midiaId, { config: {} }).motivo, /desligado/);
 });
+
+test("somente_lancadas_na_oficial: so vai para o Drive a nota que subiu para a conta oficial; pastas_operador troca o nome da pasta", () => {
+    const c = cenario(["Almir", "Crysnamurt"]);
+    const oficial = c.despesa({ operador: "Almir" });
+    const teste = c.despesa({ operador: "Almir", valor: 60 });
+    c.despesa({ operador: "Almir", valor: 70 }); // Treino IA / nunca enviada
+    const cris = c.despesa({ operador: "Cris VMAC", valor: 80 });
+    const enviar = (id, empresa, status = "ENVIADO") => c.db.prepare(`INSERT INTO envios_conta_azul (despesa_id, empresa_id, status, autor, criado_em, atualizado_em)
+        VALUES (?, ?, ?, 'Yan', 'x', 'x')`).run(id, empresa, status);
+    enviar(oficial.id, "OFICIAL");
+    enviar(teste.id, "TESTE");
+    enviar(cris.id, "OFICIAL", "ENVIADO_INCOMPLETO");
+    const config = { central: { envio_conta_azul: { oficial: { empresa_id: "OFICIAL" } },
+        arquivo_drive: { ...c.config.central.arquivo_drive, somente_lancadas_na_oficial: true, pastas_operador: { "Cris VMAC": "Crysnamurt" } } } };
+    const r = drive.arquivarPendentes(c.db, null, { config, localizar: c.localizar });
+    assert.deepEqual(r.copiadas.map((l) => l.despesas[0]).sort(), [oficial.id, cris.id].sort());
+    assert.equal(r.copiadas.find((l) => l.despesas[0] === cris.id).operador, "Crysnamurt");
+    assert.deepEqual(r.pastas_novas, []);
+});

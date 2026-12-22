@@ -117,11 +117,17 @@ function nomeDoArquivo(despesas, arquivoOriginal) {
  * Fotos das notas aprovadas, uma entrada por foto (uma foto pode ter 2 notas),
  * com o operador (cadastro > nome no WhatsApp) e a data da nota.
  */
-function fotosParaArquivar(db, cad) {
+function fotosParaArquivar(db, cad, { somenteEmpresa = null, pastasOperador = {} } = {}) {
     const nomes = new Map((cad?.pessoas || []).map((p) => [p.id, p.nome]));
+    // somenteEmpresa: so as notas ja lancadas nessa empresa do Conta Azul (a oficial).
+    // Assim nao vao para o Drive as notas do Treino IA (lancadas no processo antigo) nem as de teste.
+    const filtro = somenteEmpresa ? `AND EXISTS (SELECT 1 FROM envios_conta_azul e WHERE e.despesa_id = d.id AND e.empresa_id = ?
+        AND e.status IN ('ENVIADO', 'ENVIADO_INCOMPLETO'))` : "";
     const linhas = db.prepare(`SELECT d.id, d.midia_id, d.campos, d.pasta_drive_operador, m.arquivo, m.recebida_em, msg.pessoa_id, msg.remetente_nome
         FROM despesas d JOIN midias m ON m.id = d.midia_id LEFT JOIN mensagens msg ON msg.id = d.mensagem_ref
-        WHERE d.estado = 'APROVADO' ORDER BY d.midia_id, d.id`).all();
+        WHERE d.estado = 'APROVADO' ${filtro} ORDER BY d.midia_id, d.id`).all(...(somenteEmpresa ? [String(somenteEmpresa)] : []));
+    // Pasta do operador com outro nome no Drive (config: "Cris VMAC" -> "Crysnamurt").
+    const pastaDe = new Map(Object.entries(pastasOperador || {}).map(([nome, pasta]) => [normalizar(nome), String(pasta)]));
     const porMidia = new Map();
     for (const l of linhas) {
         const c = JSON.parse(l.campos);
@@ -129,7 +135,8 @@ function fotosParaArquivar(db, cad) {
         const pessoaId = l.pessoa_id || c.remetente?.pessoa_id || null;
         // Pasta escolhida a mao (ex.: assistente, "arquiva na pasta do Almir")
         // vence o operador real da despesa; so muda ONDE a foto fica no Drive.
-        const operador = String(l.pasta_drive_operador || "").trim() || nomes.get(pessoaId) || c.remetente?.valor || l.remetente_nome || null;
+        const nome = String(l.pasta_drive_operador || "").trim() || nomes.get(pessoaId) || c.remetente?.valor || l.remetente_nome || null;
+        const operador = (nome && pastaDe.get(normalizar(nome))) || nome;
         const data = /^\d{4}-\d{2}-\d{2}$/.test(c.data_competencia?.valor || "") ? c.data_competencia.valor : String(l.recebida_em || "").slice(0, 10);
         const item = porMidia.get(l.midia_id) || { midia_id: l.midia_id, arquivo: l.arquivo, operador, data, despesas: [] };
         item.despesas.push({ id: l.id, tipo: c.tipo?.valor || null, valor: c.valor?.valor ?? null });
@@ -150,7 +157,10 @@ function arquivarPendentes(db, cad, { config = lerConfig(), simular = false, loc
     if (!raiz || !fs.existsSync(raiz)) return { ...relatorio, erro: `Pasta do Drive indisponível: ${raiz || "(não configurada)"}. Verifique se o Google Drive está aberto.` };
     const pastaSemOperador = opcoes.pasta_nao_identificado || "Nao identificado";
     const registro = db.prepare("SELECT * FROM arquivos_drive WHERE midia_id = ? AND raiz = ?");
-    for (const foto of fotosParaArquivar(db, cad)) {
+    // somente_lancadas_na_oficial: a foto vai para o Drive quando a nota sobe para a conta OFICIAL do Conta Azul.
+    const somenteEmpresa = opcoes.somente_lancadas_na_oficial ? String(config.central?.envio_conta_azul?.oficial?.empresa_id || "").trim() : null;
+    if (opcoes.somente_lancadas_na_oficial && !somenteEmpresa) return { ...relatorio, erro: "Falta o ID da empresa oficial (central.envio_conta_azul.oficial.empresa_id)." };
+    for (const foto of fotosParaArquivar(db, cad, { somenteEmpresa, pastasOperador: opcoes.pastas_operador })) {
         try {
             const origem = localizar(foto.arquivo);
             if (!origem) throw new Error(`foto não encontrada (${foto.arquivo})`);
