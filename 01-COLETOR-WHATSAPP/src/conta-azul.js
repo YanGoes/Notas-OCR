@@ -146,7 +146,14 @@ async function tokenValido(forcar = false) {
     return (await renovacoesEmCurso.get(perfil)).access_token;
 }
 
-async function requisicao(endpoint, opcoes = {}, repetir = true) {
+// Limite da API: 10 requisicoes por segundo por conta conectada. Resposta 429 nao
+// processa nada (nem cria lancamento), entao e seguro esperar e repetir. Antes so o
+// laco das notas repetia: um 429 no comeco do envio (empresa, categorias, centros,
+// contas) derrubava o envio inteiro ("O envio nao comecou", 24/12/2026).
+const ESPERAS_429_MS = [1500, 4000, 10000];
+const dormir = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function requisicao(endpoint, opcoes = {}, repetir = true, tentativa429 = 0) {
     const token = await tokenValido();
     const resposta = await fetch(`${API_URL}${endpoint}`, {
         signal: AbortSignal.timeout(60000),
@@ -156,6 +163,12 @@ async function requisicao(endpoint, opcoes = {}, repetir = true) {
     if (resposta.status === 401 && repetir) {
         await tokenValido(true);
         return requisicao(endpoint, opcoes, false);
+    }
+    if (resposta.status === 429 && tentativa429 < ESPERAS_429_MS.length) {
+        await resposta.text().catch(() => null);
+        const pedido = Number(resposta.headers.get("retry-after"));
+        await dormir(Number.isFinite(pedido) && pedido > 0 ? Math.min(pedido * 1000, 30000) : ESPERAS_429_MS[tentativa429]);
+        return requisicao(endpoint, opcoes, repetir, tentativa429 + 1);
     }
     const texto = await resposta.text();
     let dados = texto;
