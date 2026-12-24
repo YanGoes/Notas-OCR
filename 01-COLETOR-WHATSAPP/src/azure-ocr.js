@@ -557,6 +557,63 @@ function litragemQtdeVezesUnitario(texto) {
     return candidatos.size === 1 ? [...candidatos][0] : null;
 }
 
+// ---------------------------------------------------------------------------
+// Alternativas para os litros e o horario (pedido do Yan, 24/12/2026): quando a
+// linha do combustivel nao foi lida (tapada pelo comprovante do cartao, amassada),
+// o cupom do posto costuma trazer os litros em outros dois lugares.
+// ---------------------------------------------------------------------------
+
+/** "211.666,382" / "258771.934" / "211666,382" -> numero (ultimo separador = decimal). */
+function numeroComDecimais(texto) {
+    const t = String(texto || "").replace(/\s/g, "");
+    const m = t.match(/^(\d[\d.,]*?)[.,](\d{1,3})$/);
+    return m ? Number(`${m[1].replace(/[.,]/g, "")}.${m[2]}`) : Number(t.replace(/[.,]/g, ""));
+}
+
+/** Preco por litro plausivel (combustivel, ARLA): confirma que o numero achado e mesmo litragem. */
+const precoPlausivel = (litros, valor) => !(Number(valor) > 0) || (valor / litros >= 2.5 && valor / litros <= 12);
+
+/**
+ * Encerrante da bomba: "EI:211666,382 EF:211697,540", "vEncIni: 258771.934 vEncFin: 258796.519",
+ * "ENC. INICIAL ... ENC. FINAL ...". Litros = final - inicial (exato, 3 casas).
+ */
+function litrosDoEncerrante(texto, valor = null) {
+    const t = String(texto || "");
+    const NUM = String.raw`(\d{1,3}(?:[.\s]?\d{3}){0,3}[.,]\d{1,3})`;
+    const ini = t.match(new RegExp(String.raw`(?:\bEI|\bvEncIni|\bENC(?:ERRANTE)?\.?\s*INI(?:CIAL)?)\s*[:=.]?\s*` + NUM, "i"));
+    const fim = t.match(new RegExp(String.raw`(?:\bEF|\bvEncFin|\bENC(?:ERRANTE)?\.?\s*FIN(?:AL)?)\s*[:=.]?\s*` + NUM, "i"));
+    if (!ini || !fim) return null;
+    const litros = Math.round((numeroComDecimais(fim[1]) - numeroComDecimais(ini[1])) * 1000) / 1000;
+    return litros >= 0.5 && litros <= 400 && precoPlausivel(litros, valor) ? litros : null;
+}
+
+/**
+ * Base do ICMS monofasico (Monoret): o imposto do combustivel e cobrado por litro,
+ * entao a base e a quantidade de litros, mas CORTADA em 2 casas (31,158 L sai 31,150).
+ * "BASE ICMS MONORET 31,150", "Base Calculo: 32,29 (Litros)".
+ */
+function litrosDoMonoret(texto, valor = null) {
+    const t = String(texto || "").replace(/\r?\n/g, " ");
+    const achado = t.match(/BASE\s+(?:DE\s+)?(?:C[AÁ]LC(?:ULO)?\.?\s+)?(?:DO\s+)?ICMS\s+MONO\s*-?\s*RET\.?\s*:?\s*(\d{1,3}[.,]\d{1,3})/i)
+        || t.match(/BASE\s+(?:DE\s+)?C[AÁ]LCULO\s*:?\s*(\d{1,3}[.,]\d{1,3})\s*\(?\s*LITROS?/i)
+        || t.match(/qBCMonoRet\s*[:=]?\s*(\d{1,3}[.,]\d{1,4})/i);
+    if (!achado) return null;
+    const litros = Number(achado[1].replace(",", "."));
+    return litros >= 0.5 && litros <= 400 && precoPlausivel(litros, valor) ? litros : null;
+}
+
+/** Horario da emissao no texto ("Emissão: 08/12/2026 12:30", "09/12/26 • 17:44", "19h49"), para quando o Azure nao devolve. */
+function horaDoTexto(texto) {
+    const t = String(texto || "");
+    const DATA = String.raw`\d{1,2}[\/.-](?:\d{1,2}|[A-Z]{3})[\/.-]\d{2,4}`;
+    const HORA = String.raw`([01]?\d|2[0-3])\s*[:hH]\s*([0-5]\d)(?::([0-5]\d))?`;
+    const formatar = (m) => `${m[1].padStart(2, "0")}:${m[2]}:${m[3] || "00"}`;
+    const emissao = t.match(new RegExp(String.raw`emiss[aã]o[^\n]{0,25}?${DATA}\s*[-•·,]?\s*` + HORA, "i"));
+    if (emissao) return formatar(emissao);
+    const colada = t.match(new RegExp(DATA + String.raw`\s*[-•·,]?\s*` + HORA + String.raw`(?!\d)`, "i"));
+    return colada ? formatar(colada) : null;
+}
+
 function kmDoTexto(texto) {
     return odometroDoTexto(texto);
 }
@@ -793,13 +850,19 @@ function normalizarResultadoAzure(bruto, modelId = "prebuilt-receipt") {
         chave_fiscal_prefixo: chaveFiscal?.chave_prefixo || null,
         endereco,
         data: dataFinal,
-        hora: valorCampo(campos.TransactionTime),
+        hora: valorCampo(campos.TransactionTime) || horaDoTexto(texto),
+        hora_origem: valorCampo(campos.TransactionTime) ? "campo_estruturado_azure" : horaDoTexto(texto) ? "texto_emissao" : null,
         valor: valorFinal,
         itens,
-        litragem: itemLitros ? Number(itemLitros.quantidade) : (litragemDoTexto(texto) ?? litragemQtdeVezesUnitario(texto)),
+        litragem: itemLitros ? Number(itemLitros.quantidade)
+            : (litragemDoTexto(texto) ?? litragemQtdeVezesUnitario(texto) ?? litrosDoEncerrante(texto, valorFinal) ?? litrosDoMonoret(texto, valorFinal)),
         litragem_origem: itemLitros ? "campo_estruturado_azure"
             : litragemDoTexto(texto) ? "heuristica_texto_azure"
-                : litragemQtdeVezesUnitario(texto) ? "heuristica_qtde_x_unitario" : null,
+                : litragemQtdeVezesUnitario(texto) ? "heuristica_qtde_x_unitario"
+                    : litrosDoEncerrante(texto, valorFinal) ? "encerrante_da_bomba"
+                        : litrosDoMonoret(texto, valorFinal) ? "base_icms_monoret" : null,
+        // Conferencia: litros da linha do produto x encerrante da bomba (deveriam ser iguais).
+        litragem_encerrante: litrosDoEncerrante(texto, valorFinal),
         produto_principal: itens[0]?.descricao || null,
         placa: placaInfo.placa,
         placa_bruta: placaInfo.bruta,
@@ -865,6 +928,6 @@ async function analisarDocumento(arquivo, timeoutSegundos = 180) {
 module.exports = {
     analisarDocumento, configuracaoAzure, valorCampo, cnpjDoTexto, cnpjValido, chaveNfeValida, dadosChaveFiscalDoTexto, fornecedorDoTexto,
     valorDoTexto, detalhesValorDoTexto, normalizarData, dataDoTexto, nomeFantasiaDoTexto,
-    placaDoTexto, placaDetalhada, corrigirPlaca, litragemDoTexto, litragemQtdeVezesUnitario, kmDoTexto, odometroDoTexto, odometroDetalhado, odometrosDaLinha,prestadorNfse, formaPagamentoDoTexto, enderecoDoCampo, itensDosCampos, tipoSugeridoAzure,
+    placaDoTexto, placaDetalhada, corrigirPlaca, litragemDoTexto, litragemQtdeVezesUnitario, litrosDoEncerrante, litrosDoMonoret, horaDoTexto, kmDoTexto, odometroDoTexto, odometroDetalhado, odometrosDaLinha,prestadorNfse, formaPagamentoDoTexto, enderecoDoCampo, itensDosCampos, tipoSugeridoAzure,
     confiancaLeitura, normalizarResultadoAzure,
 };

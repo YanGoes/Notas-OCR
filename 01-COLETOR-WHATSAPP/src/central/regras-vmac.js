@@ -652,6 +652,15 @@ function montarPrevia({ ocr = null, legenda = {}, contexto = {}, politica = null
         const litrosInfo = daNotaOuMensagem(Number(ocr?.litragem) > 0 ? Number(ocr.litragem) : null, Number(legenda?.litros) > 0 ? Number(legenda.litros) : null);
         const odometroLido = odometroDaNota(ocr);
         const odometroInfo = daNotaOuMensagem(odometroLido.valor, Number(legenda?.odometro) > 0 ? Number(legenda.odometro) : null);
+        // Litros por caminho alternativo (pedido do Yan, 24/12/2026).
+        if (litrosInfo.origem === "nota" && ocr?.litragem_origem === "base_icms_monoret") {
+            pendencias.push(`Litros (${litrosBr(ocr.litragem)}) tirados da base do ICMS monofásico (Monoret), que corta a 3ª casa: confira os litros na foto.`);
+        } else if (litrosInfo.origem === "nota" && ocr?.litragem_origem === "encerrante_da_bomba") {
+            pendencias.push(`Litros (${litrosBr(ocr.litragem)}) calculados pelo encerrante da bomba (final − inicial), porque a linha do combustível não foi lida: confira na foto (um dígito mal lido no encerrante muda tudo).`);
+        }
+        if (litrosInfo.origem === "nota" && Number(ocr?.litragem_encerrante) > 0 && Math.abs(Number(ocr.litragem_encerrante) - Number(ocr.litragem)) > 0.02) {
+            pendencias.push(`Litros da nota (${litrosBr(ocr.litragem)}) não batem com o encerrante da bomba (${litrosBr(ocr.litragem_encerrante)}): confira na foto.`);
+        }
         for (const [nome, info] of [["Placa", placaInfo], ["Litros", litrosInfo], ["Hodômetro", odometroInfo]]) {
             if (info.origem === "mensagem_do_operador") avisos.push(`${nome} não lido na nota; usado o valor digitado pelo operador.`);
         }
