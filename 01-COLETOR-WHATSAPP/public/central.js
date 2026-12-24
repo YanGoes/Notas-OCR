@@ -1028,7 +1028,8 @@ function preencherPeloTipo(campos, detalhe) {
     // Inicio de descricao de modelo: "ALMOÇO - 3 PESSOAS", "24,4L od 1.234 - ABC1D23", "GERADOR - 9,7L", "PEDÁGIO".
     const rotulosPessoas = tipos.filter(comModeloDePessoas).map((t) => escapar(t.rotulo));
     const RE_PESSOAS = rotulosPessoas.length ? new RegExp(`^\\s*(?:${rotulosPessoas.join("|")})\\s*-\\s*(?:\\d+(?:\\s+PESSOAS?)?)?`, "i") : null;
-    const RE_ABASTECIMENTO = /^\s*[\d.,]+\s*L\s+od(?:\s+[\d.,]+)?\s*-\s*[A-Z0-9]{7}/i;
+    // Placa opcional: enquanto ela nao e digitada (ou o carro nao tem), o modelo fica "45,5L od 170.017 -".
+    const RE_ABASTECIMENTO = /^\s*[\d.,]+\s*L\s+od(?:\s+[\d.,]+)?\s*-(?:\s*[A-Z0-9]{7}(?![A-Z0-9]))?/i;
     const RE_GERADOR = /^\s*GERADOR\s*-\s*[\d.,]+\s*L/i;
     const RE_ROTULO = tipos.length ? new RegExp(`^\\s*(?:${tipos.map((t) => escapar(t.rotulo)).join("|")})\\s*$`, "i") : null;
     /** [inicio de modelo encontrado, resto] — ou null se a descricao e texto livre. */
@@ -1046,6 +1047,11 @@ function preencherPeloTipo(campos, detalhe) {
         const n = Number(t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : t);
         return n > 0 ? n : null;
     };
+    /** Litros como foram digitados ("38,650" fica "38,650"; "45.5" vira "45,5"). */
+    const litrosTexto = (texto) => {
+        const t = String(texto || "").trim().replace(/\s+/g, "");
+        return t.includes(",") ? t.replace(/\.(?=\d{3}(?:\D|$))/g, "") : t.replace(".", ",");
+    };
     /** Descricao do modelo do tipo atual (null = este tipo nao tem modelo com os dados de agora). */
     const modeloDoTipo = (info, atual) => {
         if (!info) return null;
@@ -1055,14 +1061,15 @@ function preencherPeloTipo(campos, detalhe) {
             return n > 0 ? `${info.rotulo} - ${n} ${n === 1 ? "PESSOA" : "PESSOAS"}` : `${info.rotulo} - `;
         }
         if (info.codigo === "ABASTECIMENTO") {
-            const l = litrosDe(litros ? valorDoControle(litros) : null);
-            if (!l) return null;
-            const litrosTexto = `${String(l).replace(".", ",")}L`;
-            if (RE_GERADOR.test(atual)) return `GERADOR - ${litrosTexto}`;
+            // Monta enquanto digita (pedido do Yan, 24/12/2026): litros -> "45,5L od -",
+            // hodometro -> "45,5L od 170.017 -", placa completa -> "45,5L od 170.017 - PRE3B59".
+            const brutoLitros = litros ? valorDoControle(litros) : null;
+            if (!litrosDe(brutoLitros)) return null;
+            const l = `${litrosTexto(brutoLitros)}L`;
+            if (RE_GERADOR.test(atual)) return `GERADOR - ${l}`;
             const pl = String(placa ? valorDoControle(placa) || "" : "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-            if (pl.length !== 7) return null;
             const od = numero(odometro);
-            return `${litrosTexto} ${od > 0 ? `od ${String(od).replace(/\B(?=(\d{3})+(?!\d))/g, ".")}` : "od"} - ${pl}`;
+            return `${l} ${od > 0 ? `od ${String(od).replace(/\B(?=(\d{3})+(?!\d))/g, ".")}` : "od"} -${pl.length === 7 ? ` ${pl}` : ""}`;
         }
         return info.rotulo;
     };
