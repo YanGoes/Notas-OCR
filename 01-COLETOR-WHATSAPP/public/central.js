@@ -1165,6 +1165,23 @@ function preencherPeloTipo(campos, detalhe) {
         campo?.addEventListener("input", () => atualizarDescricao());
         campo?.addEventListener("change", () => atualizarDescricao());
     }
+    // Placa da frota -> Categoria do veiculo (pedido do Yan, 24/12/2026): OVN5J98 em
+    // abastecimento vira "HILUX - OVN5J98"; em manutencao, a categoria de manutencao dele.
+    // Aceita O/0 e I/1 trocados (JKM0I96 = JKMOI96 = JKM0196).
+    const parecida = (texto) => String(texto || "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/O/g, "0").replace(/I/g, "1");
+    const categoriaPelaPlaca = () => {
+        if (!placa || !categoria || typeof categoria.definir !== "function") return;
+        const codigoTipo = valorDoControle(tipo);
+        if (!["ABASTECIMENTO", "MANUTENCAO"].includes(codigoTipo)) return;
+        const pl = parecida(valorDoControle(placa));
+        if (pl.length !== 7) return;
+        const veiculo = (estado.opcoes?.frota || []).find((v) => parecida(v.placa) === pl);
+        const nome = veiculo && (codigoTipo === "MANUTENCAO" ? veiculo.manutencao : veiculo.categoria);
+        if (nome && valorDoControle(categoria) !== nome) categoria.definir(nome);
+    };
+    placa?.addEventListener("input", categoriaPelaPlaca);
+    placa?.addEventListener("change", categoriaPelaPlaca);
+    tipo.addEventListener("change", categoriaPelaPlaca);
 }
 
 /** A previa acompanha a revisao: tipo mostra/esconde campos; fornecedor escolhido muda o tipo. */

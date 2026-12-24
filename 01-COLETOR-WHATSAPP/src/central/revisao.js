@@ -147,6 +147,9 @@ function opcoes(cad) {
         categoria_por_fornecedor: (cad.fornecedores?.categoria_por_fornecedor || []).map((regra) => ({ palavras: regra.palavras || [],
             categoria: cadastros.categoriaPorNome(cad, regra.categoria)?.nome || regra.categoria })),
         tipos_categoria_propria: [...require("./regras-vmac").TIPOS_CATEGORIA_PROPRIA],
+        // Placa digitada na revisao -> categoria do veiculo (abastecimento) ou de manutencao dele.
+        frota: (cad.veiculos || []).filter((v) => v.ativo !== false && v.placa).map((v) => ({ placa: cadastros.placaCanonica(v.placa),
+            categoria: v.categoria_nome_conta_azul || null, manutencao: v.manutencao_categoria_nome || null })),
         tipos_erro: TIPOS_ERRO.map((codigo) => ({ codigo, rotulo: ROTULOS_ERRO[codigo] })),
         informados_pelo_operador: [...INFORMADOS_PELO_OPERADOR],
     };
